@@ -19,7 +19,7 @@ from .paths import version_seen_path
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "0.1.11",
-        "2026-11-26",
+        "2026-11-28",
         (
             "A cTrader login now reaches every profile, not just the one that ran it. The"
             " accounts the login allows appear under DETECTED at startup and on every"
