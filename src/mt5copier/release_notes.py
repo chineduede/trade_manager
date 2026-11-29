@@ -18,6 +18,20 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.1.12",
+        "2026-11-29",
+        (
+            "A terminal deleted from the machine no longer haunts DETECTED. When a sweep"
+            " finds its data folder gone from the MetaQuotes root — not merely its exe,"
+            " which is the look of a mid-upgrade and still keeps the entry — an unassigned"
+            " card for it is dropped, at startup, on Rescan and on the periodic sweep,"
+            " and the Rescan toast counts it among the removed. Its account's settings"
+            " stay in the machine-wide memory, so a reinstall comes back tuned. A terminal"
+            " with a role is never swept away: its card keeps reporting the problem until"
+            " you unassign it.",
+        ),
+    ),
+    (
         "0.1.11",
         "2026-11-28",
         (
