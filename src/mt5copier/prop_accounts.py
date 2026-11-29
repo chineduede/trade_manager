@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date
 
 from . import shared_db
 from .logging_setup import get_logger
@@ -49,6 +50,15 @@ class Container:
     stages: tuple[str, ...]
     """Raw account keys (``login@server``) in the order they were linked; the last one is
     the current stage, every earlier one a closed stage kept for the record."""
+    fee_paid: float | None = None
+    """What the challenge cost, once per container -- the sunk value bin rotation weighs
+    an account by. The firm hands later stages out for passing, so the fee never moves
+    with the chain."""
+    min_days: int | None = None
+    """The firm's minimum trading days for the current stage, when tracked here -- what
+    rotation scheduling checks against, nothing enforces."""
+    deadline: str | None = None
+    """The current stage's deadline as ``YYYY-MM-DD``, when the firm sets one."""
 
     @property
     def current(self) -> str | None:
@@ -101,8 +111,31 @@ def _parse(raw: object) -> PropDoc:
         if not isinstance(name, str) or not name.strip() or not isinstance(stages, list):
             continue
         kept = tuple(dict.fromkeys(s.strip() for s in stages if isinstance(s, str) and s.strip()))
-        containers[cid] = Container(name=name.strip(), stages=kept)
+        # The details are each taken or dropped alone: a malformed fee from another
+        # version never costs the chain itself.
+        fee = entry.get("fee_paid")
+        days = entry.get("min_days")
+        when = entry.get("deadline")
+        containers[cid] = Container(
+            name=name.strip(),
+            stages=kept,
+            fee_paid=float(fee)
+            if isinstance(fee, int | float) and not isinstance(fee, bool) and fee >= 0
+            else None,
+            min_days=days
+            if isinstance(days, int) and not isinstance(days, bool) and days >= 0
+            else None,
+            deadline=when if isinstance(when, str) and _valid_date(when) else None,
+        )
     return PropDoc(containers=containers)
+
+
+def _valid_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def check_name(name: str, doc: PropDoc, but: str | None = None) -> str | None:
@@ -153,7 +186,14 @@ class PropStore:
 
     @staticmethod
     def _row(c: Container) -> dict[str, object]:
-        return {"name": c.name, "stages": list(c.stages)}
+        row: dict[str, object] = {"name": c.name, "stages": list(c.stages)}
+        if c.fee_paid is not None:
+            row["fee_paid"] = c.fee_paid
+        if c.min_days is not None:
+            row["min_days"] = c.min_days
+        if c.deadline is not None:
+            row["deadline"] = c.deadline
+        return row
 
     def create(self, name: str) -> tuple[str | None, str | None]:
         """A new, empty container: ``(id, None)``, or ``(None, why not)``."""
@@ -179,7 +219,25 @@ class PropStore:
             why = check_name(name, doc, but=cid)
             if why is not None:
                 return why
-            self._db.put("prop_containers", cid, self._row(Container(name=name, stages=c.stages)))
+            self._db.put("prop_containers", cid, self._row(replace(c, name=name)))
+        self._stamp = None
+        return None
+
+    def set_details(
+        self, cid: str, fee_paid: float | None, min_days: int | None, deadline: str | None
+    ) -> str | None:
+        """The container's own facts beside the chain: what the challenge cost, the firm's
+        minimum trading days, the stage's deadline. All optional; None clears a value."""
+        with self._db.change(shared_db.PROPS):
+            doc = self._read()
+            c = doc.containers.get(cid)
+            if c is None:
+                return "that prop account is gone"
+            self._db.put(
+                "prop_containers",
+                cid,
+                self._row(replace(c, fee_paid=fee_paid, min_days=min_days, deadline=deadline)),
+            )
         self._stamp = None
         return None
 
@@ -216,9 +274,7 @@ class PropStore:
                     stage = other.stages.index(key) + 1
                     return f"already in this chain (stage {stage}); unlink it first to relink"
                 return f"already linked into {other.name!r}"
-            self._db.put(
-                "prop_containers", cid, self._row(Container(name=c.name, stages=(*c.stages, key)))
-            )
+            self._db.put("prop_containers", cid, self._row(replace(c, stages=(*c.stages, key))))
         self._stamp = None
         log.info("account %s linked into prop account %r as its current stage", key, c.name)
         return None
@@ -234,7 +290,7 @@ class PropStore:
                 return "that prop account is gone"
             if key not in c.stages:
                 return "that account is not in this chain"
-            kept = Container(name=c.name, stages=tuple(s for s in c.stages if s != key))
+            kept = replace(c, stages=tuple(s for s in c.stages if s != key))
             self._db.put("prop_containers", cid, self._row(kept))
         self._stamp = None
         log.info("account %s unlinked from prop account %r", key, c.name)

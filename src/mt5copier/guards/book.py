@@ -235,6 +235,30 @@ class _Recall:
         )
 
 
+def last_fills(db: SharedDb | None = None) -> dict[str, float]:
+    """Every account's newest fill moment, read straight from the shared store -- fresh
+    across profiles, since whichever profile placed the trade saved it the moment the
+    broker answered. For readouts (the days-idle badges); recording goes through the book.
+    """
+    db = db if db is not None else shared_db.get()
+    try:
+        rows = db.load("guard_state")
+    except sqlite3.Error:
+        log.exception("could not read the last-fill times; showing none")
+        return {}
+    out: dict[str, float] = {}
+    for key, row in rows.items():
+        if not isinstance(row, dict):
+            continue
+        held = row.get("last_fill")
+        if not isinstance(held, dict):
+            continue
+        ts = held.get("ts")
+        if isinstance(ts, int | float):
+            out[key] = float(ts)
+    return out
+
+
 class GuardBook:
     def __init__(
         self,
@@ -265,6 +289,11 @@ class GuardBook:
         """Per account: how many trades the copier placed on it today -- ``day`` (a local
         date), ``market`` and ``pending`` counts -- for the trade-count rules. On disk, so a
         restart does not hand back a day's worth of trades."""
+        self._last_fill: dict[str, dict[str, object]] = _section(state, "last_fill")
+        """Per account: when a trade last FILLED on it (``ts``, epoch seconds) -- the clock
+        the inactivity backstop reads. Fills only, the strictest reading of a prop firm's
+        activity rule: a pending order that merely rests moves nothing here, so a days-idle
+        readout is never under-counted whatever the firm counts as activity."""
         self._seen: dict[str, float] = {}
         """Per account, when its previous snapshot arrived: what tells a reset that was watched
         from one that happened while the copier was off."""
@@ -304,6 +333,7 @@ class GuardBook:
             ("day_equity", self._day_equity),
             ("latched", self._latched),
             ("opens", self._opens),
+            ("last_fill", self._last_fill),
         )
 
     def _save(self) -> None:
@@ -397,6 +427,9 @@ class GuardBook:
         kind = "pending" if pending else "market"
         count = entry.get(kind)
         entry[kind] = (count if isinstance(count, int) else 0) + 1
+        if not pending:
+            # A market order the broker confirmed is a fill; a pending that rests is not.
+            self._last_fill[key] = {"ts": now}
         self._dirty.add(key)
         self._save()
 
@@ -422,6 +455,7 @@ class GuardBook:
             entry["pending"] = pending - 1
         market = entry.get("market")
         entry["market"] = (market if isinstance(market, int) else 0) + 1
+        self._last_fill[key] = {"ts": now}
         self._dirty.add(key)
         self._save()
 

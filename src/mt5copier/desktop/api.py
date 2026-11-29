@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
+from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from .. import (
@@ -56,6 +57,7 @@ from ..general_edit import (
     initial_general,
 )
 from ..guards import REGISTRY, GuardRule, GuardsDoc, Level
+from ..guards import book as guards_book
 from ..guards import model as guards_model
 from ..guards.base import money
 from ..guards.params import ZONE_HINT, ParamKind, ParamValue
@@ -124,6 +126,16 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 _TIMEFRAMES = dict(CHART_TIMEFRAMES)
+
+IDLE_AMBER_DAYS = 21
+"""Days without a fill at which an account's idle badge turns amber -- a safety margin
+under the prop firms' common 30-day inactivity rule."""
+
+IDLE_RED_DAYS = 27
+"""Days without a fill at which the badge turns red: the clock is nearly out."""
+
+IDLE_WARN_DAYS = 24
+"""Days without a fill at which the startup warning names the account out loud."""
 
 _ORDER_TYPES: dict[tuple[str, str], OrderType] = {
     ("buy", "limit"): OrderType.BUY_LIMIT,
@@ -243,6 +255,14 @@ class DesktopApi:
         """The account-settings bank's stamp as last folded in here. A save in any window
         bumps it, and every window's next poll adopts the account's new settings -- one
         memory for the machine, never a per-profile copy."""
+        self._fills_stamp: int | None = None
+        self._last_fills: dict[str, float] = {}
+        """Each account's newest fill moment (the guard state's ``last_fill`` section),
+        re-read when any profile saves guard state: what the days-idle badges and the
+        startup inactivity warning count from."""
+        self._idle_from: float | None = None
+        """When the first state poll ran: the startup inactivity warning rides the poll
+        for its first two minutes, then the badges alone carry the story."""
 
     def attach(self, window: webview.Window) -> None:
         self._window = window
@@ -254,6 +274,7 @@ class DesktopApi:
         Called from the polls that read them."""
         shared_data.refresh_names(self._cfg)
         self._refresh_policies()
+        self._refresh_last_fills()
         try:
             stamp = shared_db.get().stamp(shared_db.GUARDS)
         except sqlite3.Error:
@@ -300,6 +321,57 @@ class DesktopApi:
                 changed = True
         if changed:
             self._persist()
+
+    def _refresh_last_fills(self) -> None:
+        """Adopt the newest fill times when any profile's save moved the guard state --
+        one cheap SELECT against the stamp, the way every shared store is polled."""
+        try:
+            stamp = shared_db.get().stamp(shared_db.GUARD_STATE)
+        except sqlite3.Error:
+            return
+        if stamp == self._fills_stamp:
+            return
+        self._fills_stamp = stamp
+        self._last_fills = guards_book.last_fills()
+
+    def _idle_of(self, key: str | None, now: float) -> tuple[int | None, str]:
+        """How many whole days since a trade filled on this account, and the tier the
+        badge earns for it: '' while quiet, 'yellow' from IDLE_AMBER_DAYS, 'red' from
+        IDLE_RED_DAYS. An account never seen filling has no clock to show."""
+        if key is None:
+            return None, ""
+        ts = self._last_fills.get(key)
+        if ts is None:
+            return None, ""
+        days = max(0, int((now - ts) // 86400.0))
+        tier = "red" if days >= IDLE_RED_DAYS else "yellow" if days >= IDLE_AMBER_DAYS else ""
+        return days, tier
+
+    def _idle_events(self, now: float) -> list[dict[str, Any]]:
+        """A once-per-start warning for accounts drifting toward a 30-day inactivity
+        rule -- the rotation backstop's loud half. Carried by the state poll for its
+        first two minutes and toasted once by the page (the problem-events pattern);
+        after that the cards' idle badges carry it quietly."""
+        if self._idle_from is None:
+            self._idle_from = now
+        if now - self._idle_from > 120.0:
+            return []
+        self._refresh_last_fills()
+        said: list[str] = []
+        for key, ts in sorted(self._last_fills.items()):
+            days = int((now - ts) // 86400.0)
+            if days >= IDLE_WARN_DAYS:
+                said.append(f"{self._account_name(key)} ({days}d)")
+        if not said:
+            return []
+        count = len(said)
+        return [
+            {
+                "key": "idle|" + ",".join(said),
+                "text": f"{count} account{'' if count == 1 else 's'} idle "
+                f"{IDLE_WARN_DAYS}+ days: {', '.join(said)}",
+            }
+        ]
 
     # --- window chrome ----------------------------------------------------------------------
 
@@ -446,6 +518,7 @@ class DesktopApi:
             "sizing": self._sizing(),
             "guardEvents": self._guard_events(now),
             "problemEvents": self._problem_events(now),
+            "idleEvents": self._idle_events(now),
             "workersLive": health["live"],
             "workersTotal": health["supervised"],
         }
@@ -756,6 +829,7 @@ class DesktopApi:
         # Whether the owning profile's window is open decides what the card may offer:
         # open means the change is made there, closed means Take ownership is the door.
         owner_open = owned_by is not None and profiles_mod.is_running(owned_by)
+        idle_days, idle_tier = self._idle_of(key, time.time())
         return {
             "tid": tid,
             "name": info.label,
@@ -793,6 +867,8 @@ class DesktopApi:
             "risk": risk,
             "marginUsed": margin_used,
             "marginTier": margin_tier,
+            "idleDays": idle_days,
+            "idleTier": idle_tier,
         }
 
     def terminals_state(self) -> dict[str, Any]:
@@ -2049,22 +2125,28 @@ class DesktopApi:
         self._refresh_shared()
         doc = self._prop_store.current()
         linked = {s for c in doc.containers.values() for s in c.stages}
+        now = time.time()
         containers = []
         for cid, c in sorted(doc.containers.items(), key=lambda kv: kv[1].name.casefold()):
             guards = self._guards_doc.for_account(PROP_PREFIX + cid)
             stages = []
             for i, key in enumerate(c.stages):
                 view = self._view_of_account(key)
+                current = i == len(c.stages) - 1
+                # The idle clock only matters for the stage whose login is alive.
+                idle_days, idle_tier = self._idle_of(key, now) if current else (None, "")
                 stages.append(
                     {
                         "key": key,
                         "name": self._account_name(key),
                         "stage": i + 1,
-                        "current": i == len(c.stages) - 1,
+                        "current": current,
                         "connected": self._cfg.display_name(view.cfg.terminal_id)
                         if view is not None
                         else None,
                         "tid": view.cfg.terminal_id if view is not None else None,
+                        "idleDays": idle_days,
+                        "idleTier": idle_tier,
                     }
                 )
             containers.append(
@@ -2074,6 +2156,9 @@ class DesktopApi:
                     "rules": len(guards.rules),
                     "enabled": guards.enabled,
                     "initialBalance": guards.initial_balance,
+                    "feePaid": c.fee_paid,
+                    "minDays": c.min_days,
+                    "deadline": c.deadline,
                     "stages": stages,
                 }
             )
@@ -2116,6 +2201,49 @@ class DesktopApi:
             return _no(why)
         said = f"prop account {c.name!r} deleted" if c is not None else "deleted"
         return _ok(f"{said}; its accounts keep no rules of their own")
+
+    def prop_details_form(self, cid: str) -> dict[str, Any]:
+        """What the Details dialog opens with: the container's own facts as they stand."""
+        doc = self._prop_store.current()
+        c = doc.containers.get(str(cid))
+        if c is None:
+            return _no("that prop account is gone")
+        return {
+            "ok": True,
+            "feePaid": c.fee_paid,
+            "minDays": c.min_days,
+            "deadline": c.deadline,
+        }
+
+    def prop_set_details(
+        self, cid: str, fee_text: str, days_text: str, deadline_text: str
+    ) -> dict[str, Any]:
+        """The Details dialog's save. Every field is optional and arrives as typed:
+        empty clears a value, the fee is money (commas fine), the days a whole number,
+        the deadline a date."""
+        fee_said = str(fee_text or "").replace(",", "").replace(" ", "").strip()
+        fee: float | None = None
+        if fee_said:
+            try:
+                fee = float(fee_said)
+            except ValueError:
+                return _no(f"{fee_said!r} is not a number")
+            if fee < 0:
+                return _no("the fee cannot be negative")
+        days_said = str(days_text or "").strip()
+        days: int | None = None
+        if days_said:
+            if not days_said.isdigit():
+                return _no(f"{days_said!r} is not a whole number of days")
+            days = int(days_said)
+        deadline = str(deadline_text or "").strip() or None
+        if deadline is not None:
+            try:
+                date.fromisoformat(deadline)
+            except ValueError:
+                return _no("the deadline reads as YYYY-MM-DD")
+        why = self._prop_store.set_details(str(cid), fee, days, deadline)
+        return _no(why) if why else _ok("details saved")
 
     def prop_link_form(self, cid: str, key: str) -> dict[str, Any]:
         """What the link dialog says before the person commits: what the account will

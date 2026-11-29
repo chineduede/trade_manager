@@ -1014,6 +1014,19 @@ function noteProblemEvents(events) {
   });
 }
 
+// The rotation backstop's loud half: accounts drifting toward a prop firm's 30-day
+// inactivity rule get one warning toast at startup (the poll carries it for its first two
+// minutes; the seen set keeps it to one). After that the cards' IDLE pills carry it.
+function noteIdleEvents(events) {
+  var seen = S.idleSeen || {};
+  S.idleSeen = {};
+  events.forEach(function (e) { S.idleSeen[e.key] = true; });
+  events.forEach(function (e) {
+    if (seen[e.key]) return;
+    toast(e.text, 'warn', 12000);
+  });
+}
+
 function breakevenFlow(r) {
   // The BE button's dialog: empty means now (the button's old immediate move), a price
   // arms it — the book moves the stop to the entry when the feed touches the price, and
@@ -1255,6 +1268,7 @@ function poll() {
     S.live = live;
     noteGuardEvents(live.guardEvents || []);
     noteProblemEvents(live.problemEvents || []);
+    noteIdleEvents(live.idleEvents || []);
     renderShell();
     renderBook();
     if (S.mode === 'modify' && S.modRow) {
@@ -1701,6 +1715,9 @@ function terminalCard(c, live) {
   el.setAttribute('aria-label', c.name);
   var dotTone = { good: 'green', warning: 'yellow', serious: 'red', critical: 'red' }[c.tier] || '';
   var head = cardHead(c, dotTone);
+  // The inactivity clock speaks up only once it is worth hearing (3 weeks without a
+  // fill); a quietly resting account stays a quiet card.
+  if (c.idleTier) head.appendChild(pill('IDLE ' + c.idleDays + 'D', c.idleTier));
 
   if (c.role === 'unassigned') {
     // A detected terminal: what it is and whether it could connect, nothing more.
@@ -3602,6 +3619,9 @@ function propCard(c) {
   sub.className = 'muted small';
   var bits = [c.rules + ' rule' + (c.rules === 1 ? '' : 's')];
   if (c.initialBalance) bits.push('initial balance ' + money(c.initialBalance));
+  if (c.feePaid) bits.push('fee ' + money(c.feePaid));
+  if (c.minDays) bits.push('min ' + c.minDays + ' trading day' + (c.minDays === 1 ? '' : 's'));
+  if (c.deadline) bits.push('by ' + c.deadline);
   if (!c.enabled && c.rules) bits.push('ALL OFF');
   sub.textContent = bits.join(' · ');
   head.appendChild(sub);
@@ -3618,6 +3638,7 @@ function propCard(c) {
     head.appendChild(b);
   }
   btn('Link account…', 'primary-btn', function () { propLinkFlow(c); });
+  btn('Details…', 'plain-btn', function () { propDetailsFlow(c); });
   btn('Rename', 'plain-btn', function () { propRenameFlow(c); });
   btn('Delete', 'danger-btn', function () { propDeleteFlow(c); });
   card.appendChild(head);
@@ -3662,6 +3683,18 @@ function propCard(c) {
       where.textContent = 'not connected';
     }
     row.appendChild(where);
+    // The current stage wears its inactivity clock: quietly in words, and as the same
+    // amber/red pill the terminal card raises once the clock is worth worrying about.
+    if (s.current && s.idleDays !== null && s.idleDays !== undefined) {
+      if (s.idleTier) {
+        row.appendChild(pill('IDLE ' + s.idleDays + 'D', s.idleTier));
+      } else {
+        var ago = document.createElement('span');
+        ago.className = 'muted small';
+        ago.textContent = s.idleDays === 0 ? 'traded today' : 'last fill ' + s.idleDays + 'd ago';
+        row.appendChild(ago);
+      }
+    }
     var gap = document.createElement('span');
     gap.className = 'toolbar-space';
     row.appendChild(gap);
@@ -3706,6 +3739,49 @@ function propNameModal(title, start, go, fn) {
   });
   input.focus();
   input.select();
+}
+
+function propDetailsFlow(c) {
+  api().prop_details_form(c.id).then(function (f) {
+    if (!f.ok) { toast(f.message, 'bad'); return; }
+    var body = document.createElement('div');
+    var note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = 'The chain’s own facts, all optional. The fee is what the challenge '
+      + 'cost — what the account is worth protecting. Clear a box to forget its value.';
+    body.appendChild(note);
+    function field(id, label, value, placeholder) {
+      var wrap = document.createElement('div');
+      wrap.className = 'field';
+      var l = document.createElement('label');
+      l.className = 'flabel';
+      l.setAttribute('for', id);
+      l.textContent = label;
+      var input = document.createElement('input');
+      input.id = id;
+      input.autocomplete = 'off';
+      input.value = value === null || value === undefined ? '' : String(value);
+      if (placeholder) input.placeholder = placeholder;
+      wrap.appendChild(l);
+      wrap.appendChild(input);
+      body.appendChild(wrap);
+      return input;
+    }
+    var fee = field('pd-fee', 'Fee paid', f.feePaid, 'e.g. 540');
+    var days = field('pd-days', 'Min trading days (current stage)', f.minDays, 'e.g. 4');
+    var dl = field('pd-deadline', 'Deadline (current stage)', f.deadline, 'YYYY-MM-DD');
+    showModal({
+      title: c.name + ' — details',
+      body: body,
+      confirm: 'Save details',
+      onConfirm: function () {
+        pact(api().prop_set_details(c.id, fee.value, days.value, dl.value));
+      }
+    });
+    fee.focus();
+  }, function () {
+    toast('The engine did not answer; try again.', 'bad');
+  });
 }
 
 function propNewFlow() {

@@ -18,6 +18,23 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.1.12",
+        "2026-11-29",
+        (
+            "The copier now remembers when a trade last filled on each account, and says"
+            " so where it matters for a prop firm's 30-day inactivity rule. A card whose"
+            " account has gone three weeks without a fill wears an amber IDLE pill (red"
+            " near the deadline), the Prop accounts page shows each chain's current stage's"
+            " clock, and at startup a toast names any account idle 24 days or more. Only a"
+            " real fill resets the clock — a pending order that merely rests does not —"
+            " so the count is never friendlier than the firm's.",
+            "A prop account can carry its own facts now: what the challenge cost, the"
+            " firm's minimum trading days and the stage's deadline, under the new Details…"
+            " button on the chain's card. All optional — they inform planning readouts and"
+            " nothing enforces them.",
+        ),
+    ),
+    (
         "0.1.11",
         "2026-11-28",
         (
