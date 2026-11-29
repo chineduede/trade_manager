@@ -29,6 +29,11 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " stay in the machine-wide memory, so a reinstall comes back tuned. A terminal"
             " with a role is never swept away: its card keeps reporting the problem until"
             " you unassign it.",
+            "The Hidden list keeps its shape however long an entry's name runs. A folded"
+            " cTrader account's name carries broker, kind and login, and used to push the"
+            " row's account and its Unhide link out past the list's edge; a long name now"
+            " trims with an ellipsis instead — the account column gives way first, since it"
+            " repeats the login — and hovering a trimmed name or account shows it in full.",
         ),
     ),
     (
