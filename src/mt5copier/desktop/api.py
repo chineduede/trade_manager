@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from .. import (
     __version__,
     account_switch,
+    binner,
     ownership,
     release_notes,
     role_actions,
@@ -2445,6 +2446,65 @@ class DesktopApi:
             total += len(snap.pending_orders or ())
         return total, unknown
 
+    def _bin_facts(self, doc: bins_mod.BinsDoc, now: float) -> dict[str, binner.AccountFacts]:
+        """Everything the rebinner may know about each binned account, assembled from
+        the stores. Unknown stays unknown -- the binner prices absence, never crashes
+        on it -- and a missing fee weighs in at a flat baseline so value balancing
+        still means something before every fee is entered."""
+        prop = self._prop_store.current()
+        facts: dict[str, binner.AccountFacts] = {}
+        for b in doc.bins.values():
+            for key in b.members:
+                found = prop.container_of(key)
+                stage = 1
+                fee: float | None = None
+                if found is not None:
+                    _, c = found
+                    stage = c.stages.index(key) + 1
+                    fee = c.fee_paid
+                guards = self._guards_doc.for_account(prop.rules_key(key))
+                initial = guards.initial_balance
+                risk_limit: float | None = None
+                for rule in guards.rules:
+                    if rule.type != "daily_loss" or not rule.enabled:
+                        continue
+                    params, problems = rule.resolved()
+                    limit = params.get("limit")
+                    if problems or not isinstance(limit, int | float):
+                        continue
+                    pct: float | None = None
+                    if params.get("unit") == "percent":
+                        pct = float(limit)
+                    elif initial:
+                        pct = float(limit) / initial * 100.0
+                    if pct is not None and (risk_limit is None or pct < risk_limit):
+                        risk_limit = pct
+                view = self._view_of_account(key)
+                snap = view.snapshot if view is not None else None
+                equity = snap.equity if snap is not None else None
+                fragility = 0.0
+                if equity is not None and initial:
+                    fragility = min(1.0, max(0.0, (initial - equity) / initial))
+                pinned = False
+                if snap is not None:
+                    if snap.open_positions is not None:
+                        pinned = bool(snap.open_positions)
+                    elif snap.positions is not None:
+                        pinned = snap.positions > 0
+                server = key.split("@", 1)[1] if "@" in key else ""
+                firm = server.split("-")[0].split(".")[0].casefold()
+                facts[key] = binner.AccountFacts(
+                    key=key,
+                    firm=firm,
+                    stage=stage,
+                    value=(fee if fee else 100.0) * binner.stage_mult(stage),
+                    risk_limit=risk_limit,
+                    fragility=fragility,
+                    days_idle=self._idle_of(key, now)[0],
+                    pinned=pinned,
+                )
+        return facts
+
     def bins_state(self) -> dict[str, Any]:
         """Everything the Rotation page redraws from, in one call per poll."""
         self._refresh_shared()
@@ -2532,9 +2592,67 @@ class DesktopApi:
         day = None
         if rot.active is not None and rot.activated_at is not None:
             day = int((now - rot.activated_at) // 86400.0) + 1
+        # The rebinner's advisory half, recomputed per poll (the fleet is small): who
+        # trades next, and the day-25 assertion said per account.
+        facts = self._bin_facts(doc, now)
+        order = binner.ordering(doc.bins, facts, rot.active)
+        by_id = {r["id"]: r for r in rows}
+        order_out = [
+            {"id": bid, "name": by_id[bid]["name"], "idle": by_id[bid]["maxIdle"]}
+            for bid in order
+            if bid in by_id
+        ]
+        warnings = binner.idle_warnings(order, doc.bins, facts, doc.period_days)
+        n_binned = sum(len(b.members) for b in doc.bins.values())
+        if n_binned:
+            k_rec = min(4, max(1, -(-n_binned // 4)))
+            if len(doc.bins) != k_rec:
+                warnings.append(
+                    f"with {n_binned} binned account{'' if n_binned == 1 else 's'}, "
+                    f"{k_rec} bin{'' if k_rec == 1 else 's'} of ~4 is the shape "
+                    f"(weekly period keeps every idle gap under ~21 days)"
+                )
+        proposal: dict[str, Any] | None = None
+        held = doc.proposal
+        if held is not None:
+            moves_raw = held.get("moves")
+            moves_out: list[dict[str, Any]] = []
+            touches_live = False
+            if isinstance(moves_raw, list):
+                for m in moves_raw:
+                    if not isinstance(m, dict):
+                        continue
+                    mk, frm, to = m.get("key"), m.get("from"), m.get("to")
+                    if not (isinstance(mk, str) and isinstance(frm, str) and isinstance(to, str)):
+                        continue
+                    if rot.active is not None and rot.active in (frm, to):
+                        touches_live = True
+                    why = m.get("why")
+                    moves_out.append(
+                        {
+                            "key": mk,
+                            "name": self._account_name(mk),
+                            "from": doc.bins[frm].name if frm in doc.bins else frm,
+                            "to": doc.bins[to].name if to in doc.bins else to,
+                            "why": why if isinstance(why, str) else "",
+                        }
+                    )
+            notes_raw = held.get("notes")
+            at = held.get("computed_at")
+            proposal = {
+                "moves": moves_out,
+                "notes": [x for x in notes_raw if isinstance(x, str)]
+                if isinstance(notes_raw, list)
+                else [],
+                "computedAt": float(at) if isinstance(at, int | float) else None,
+                "touchesLive": touches_live,
+            }
         return {
             "bins": rows,
             "binnable": binnable,
+            "order": order_out,
+            "warnings": warnings,
+            "proposal": proposal,
             "rotation": {
                 "active": rot.active,
                 "activeName": doc.bins[rot.active].name if rot.active in doc.bins else None,
@@ -2617,6 +2735,86 @@ class DesktopApi:
         return _ok(
             f"bin {b.name} is live: {n} account{'' if n == 1 else 's'} trading, the rest resting"
         )
+
+    def bins_dismiss(self) -> dict[str, Any]:
+        self._bin_store.drop_proposal()
+        return _ok("proposal dismissed")
+
+    def bins_recompute(self) -> dict[str, Any]:
+        """Run the rebinner and park its diff where every window sees it. Nothing moves
+        here: the proposal is applied only by the person's click, at a flat moment."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        if not doc.bins:
+            return _no("make bins first — the rebinner arranges, it does not invent bins")
+        facts = self._bin_facts(doc, time.time())
+        if not facts:
+            return _no("no account is binned yet; add accounts to the bins first")
+        got = binner.propose(doc.bins, facts)
+        if not got.moves and not got.notes:
+            self._bin_store.drop_proposal()
+            return _ok("the bins already satisfy every rule; nothing to move")
+        self._bin_store.save_proposal(
+            {
+                "computed_at": time.time(),
+                "moves": [
+                    {"key": m.key, "from": m.from_bin, "to": m.to_bin, "why": m.why}
+                    for m in got.moves
+                ],
+                "notes": list(got.notes),
+                "before": got.score_before,
+                "after": got.score_after,
+            }
+        )
+        if got.moves:
+            n = len(got.moves)
+            return _ok(
+                f"{n} move{'' if n == 1 else 's'} proposed — review below, apply at a flat moment"
+            )
+        return _ok("nothing to move, but note: " + "; ".join(got.notes))
+
+    def bins_apply(self) -> dict[str, Any]:
+        """Apply the pending proposal. The standing rule -- computed any time, applied
+        only at a flat boundary -- is enforced exactly where it matters: a proposal
+        touching the live bin waits for that bin's visible book to be flat."""
+        doc = self._bin_store.current()
+        held = doc.proposal
+        if held is None:
+            return _no("no proposal is pending; recompute first")
+        moves_raw = held.get("moves")
+        moves: list[tuple[str, str, str]] = []
+        touches_live = False
+        if isinstance(moves_raw, list):
+            for m in moves_raw:
+                if not isinstance(m, dict):
+                    continue
+                mk, frm, to = m.get("key"), m.get("from"), m.get("to")
+                if isinstance(mk, str) and isinstance(frm, str) and isinstance(to, str):
+                    moves.append((mk, frm, to))
+                    if doc.rotation.active is not None and doc.rotation.active in (frm, to):
+                        touches_live = True
+        if not moves:
+            self._bin_store.drop_proposal()
+            return _ok("the proposal held no moves; cleared")
+        active = doc.rotation.active
+        if touches_live and active is not None and active in doc.bins:
+            live = doc.bins[active]
+            held_n, unknown = self._bin_open_count(live)
+            if held_n:
+                return _no(
+                    f"the proposal touches the live bin and {live.name} still holds "
+                    f"{held_n} open trade(s) or order(s); apply at a flat moment"
+                )
+            if unknown:
+                return _no(
+                    f"the proposal touches the live bin and the book of "
+                    f"{', '.join(unknown)} cannot be read; connect it first"
+                )
+        applied, stale = self._bin_store.apply_moves(moves)
+        said = f"{applied} move{'' if applied == 1 else 's'} applied"
+        if stale:
+            said += f"; {stale} skipped as stale (the fleet moved since) — recompute to re-check"
+        return _ok(said)
 
     # --- the news page ----------------------------------------------------------------------
     # The calendar as the feed says it, and against each release what the news rules will

@@ -3922,6 +3922,12 @@ function renderBins() {
     status.className = 'small' + (rot.due ? ' yellow' : ' muted');
     status.textContent = rot.activeName + ' is live — day ' + rot.day + ' of ' + rot.periodDays
       + (rot.due ? ' · the period is up: hand over at a flat moment' : '');
+    if ((live.order || []).length) {
+      var nxt = live.order[0];
+      status.textContent += ' · next up: ' + nxt.name
+        + (nxt.idle !== null && nxt.idle !== undefined && nxt.idle >= 0
+          ? ' (most idle ' + nxt.idle + 'd)' : '');
+    }
   } else {
     status.className = 'small muted';
     status.textContent = live.bins.length
@@ -3930,6 +3936,16 @@ function renderBins() {
   }
   $('bins-period').textContent = 'Period: ' + rot.periodDays + ' days';
   $('bins-stop').hidden = !rot.active;
+  var warn = $('bins-warnings');
+  warn.textContent = '';
+  (live.warnings || []).forEach(function (w) {
+    var line = document.createElement('div');
+    line.className = 'yellow';
+    line.textContent = '⚠ ' + w;
+    warn.appendChild(line);
+  });
+  warn.hidden = !(live.warnings || []).length;
+  renderBinsProposal(live);
   var list = $('bins-list');
   list.textContent = '';
   live.bins.forEach(function (b) { list.appendChild(binCard(b, rot)); });
@@ -4028,6 +4044,103 @@ function binCard(b, rot) {
   });
   card.appendChild(rows);
   return card;
+}
+
+function agoWord(ts) {
+  var s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return 'just now';
+  if (s < 5400) return Math.round(s / 60) + ' min ago';
+  if (s < 129600) return Math.round(s / 3600) + ' h ago';
+  return Math.round(s / 86400) + ' d ago';
+}
+
+function renderBinsProposal(live) {
+  var box = $('bins-proposal');
+  var p = live.proposal;
+  if (!p || (!p.moves.length && !p.notes.length)) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  box.textContent = '';
+  var head = document.createElement('div');
+  head.className = 'prop-head';
+  var name = document.createElement('span');
+  name.className = 'prop-name';
+  name.textContent = 'Proposal';
+  head.appendChild(name);
+  var sub = document.createElement('span');
+  sub.className = 'muted small';
+  var bits = [p.moves.length + ' move' + (p.moves.length === 1 ? '' : 's')];
+  if (p.computedAt) bits.push(agoWord(p.computedAt));
+  if (p.touchesLive) bits.push('touches the live bin — applies at a flat moment');
+  sub.textContent = bits.join(' · ');
+  head.appendChild(sub);
+  var space = document.createElement('span');
+  space.className = 'toolbar-space';
+  head.appendChild(space);
+  if (p.moves.length) {
+    var apply = document.createElement('button');
+    apply.type = 'button';
+    apply.className = 'primary-btn';
+    apply.textContent = 'Apply moves';
+    apply.addEventListener('click', function () {
+      confirmModal(
+        'Apply the proposal?',
+        p.moves.length + ' account move(s) between bins.'
+        + (p.touchesLive
+          ? ' It touches the live bin, so it only lands while that bin’s book is flat'
+            + ' — the engine checks and says so otherwise.'
+          : ' No move touches the live bin, so nothing changes what trades right now.')
+        + ' A move the fleet has outrun is skipped and said.',
+        'Apply it', false,
+        function () { bact(api().bins_apply()); }
+      );
+    });
+    head.appendChild(apply);
+  }
+  var dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'plain-btn';
+  dismiss.textContent = 'Dismiss';
+  dismiss.addEventListener('click', function () { bact(api().bins_dismiss()); });
+  head.appendChild(dismiss);
+  box.appendChild(head);
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  p.moves.forEach(function (m) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage';
+    var tag = document.createElement('span');
+    tag.className = 'prop-stage-tag yellow';
+    tag.textContent = '⇄ move';
+    row.appendChild(tag);
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = m.name;
+    if (m.name !== m.key) who.dataset.tip = m.key;
+    row.appendChild(who);
+    var said = document.createElement('span');
+    said.className = 'muted small';
+    said.textContent = m.from + ' → ' + m.to + (m.why ? ' — ' + m.why : '');
+    row.appendChild(said);
+    rows.appendChild(row);
+  });
+  p.notes.forEach(function (n) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage';
+    var tag = document.createElement('span');
+    tag.className = 'prop-stage-tag muted';
+    tag.textContent = 'note';
+    row.appendChild(tag);
+    var said = document.createElement('span');
+    said.className = 'muted small';
+    said.textContent = n;
+    row.appendChild(said);
+    rows.appendChild(row);
+  });
+  box.appendChild(rows);
 }
 
 function binsNameModal(title, start, go, fn) {
@@ -6261,6 +6374,9 @@ function wire() {
   $('bins-new').addEventListener('click', binsNewFlow);
   $('bins-period').addEventListener('click', binsPeriodFlow);
   $('bins-stop').addEventListener('click', binsStopFlow);
+  $('bins-recompute').addEventListener('click', function () {
+    bact(api().bins_recompute());
+  });
 
   // --- settings page ---
   CFG_INPUTS.forEach(function (id) {

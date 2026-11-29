@@ -40,6 +40,16 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " your click: the handover waits for the outgoing bin's book to be flat and"
             " says so when it is not. Accounts in no bin, and everything while no bin is"
             " live, trade exactly as before. Bins reach every profile, like guards.",
+            "The rotation also advises. Recompute bins weighs each account — what the"
+            " challenge cost, its stage, its firm, its daily-loss limit, how deep in"
+            " drawdown it sits — and proposes the quietest set of moves that keeps"
+            " phase-2 and funded accounts in the conservative bin, same-firm accounts"
+            " apart (a firm outgrowing the bins is allowed and said out loud), and the"
+            " bins' values even. A settled fleet proposes nothing: every move has to earn"
+            " its place, and accounts with open trades never move. The proposal is a diff"
+            " you apply or dismiss — applying waits for the live bin's book to be flat —"
+            " and the page says which bin trades next (most idle first) and flags any"
+            " account that would cross ~25 idle days before its turn.",
         ),
     ),
     (

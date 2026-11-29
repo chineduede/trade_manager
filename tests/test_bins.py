@@ -139,6 +139,28 @@ def test_junk_rows_read_as_empty() -> None:
     assert doc.period_days == 7, "a junk period reads as the default"
 
 
+def test_a_proposal_is_kept_applied_and_stale_moves_skipped() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    s.assign(A1, a)
+    s.assign(A2, a)
+    s.save_proposal({"computed_at": 1.0, "moves": [{"key": A1, "from": a, "to": b}]})
+    held = s.current().proposal
+    assert held is not None and isinstance(held.get("moves"), list)
+    # The fleet moves on under the proposal: A2's move goes stale, A1's still lands.
+    applied, stale = s.apply_moves([(A1, a, b), (A2, b, a)])
+    assert (applied, stale) == (1, 1)
+    doc = s.current()
+    assert doc.bins[b].members == (A1,)
+    assert doc.bins[a].members == (A2,)
+    assert doc.proposal is None, "applying clears the proposal"
+    s.save_proposal({"computed_at": 2.0, "moves": []})
+    s.drop_proposal()
+    assert s.current().proposal is None
+
+
 def test_two_windows_fold_into_each_other() -> None:
     a, b = store(), store()
     bid, _ = a.create("Shared")

@@ -41,8 +41,9 @@ person clicks; nothing rotates by itself."""
 
 _CONFIG = "config"
 _ROTATION = "rotation"
-"""The two fixed rows beside the bins. Bin ids are 8 hex characters, so neither word can
-collide with one."""
+_PROPOSAL = "proposal"
+"""The fixed rows beside the bins. Bin ids are 8 hex characters, so none of these words
+can collide with one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +71,9 @@ class BinsDoc:
     bins: dict[str, Bin]
     rotation: Rotation = Rotation()
     period_days: int = PERIOD_DEFAULT
+    proposal: dict[str, object] | None = None
+    """The rebinner's pending diff, as saved -- raw and display-validated, because it is
+    advice for a person and never read back into the algorithm."""
 
     def bin_of(self, key: str) -> tuple[str, Bin] | None:
         for bid, b in self.bins.items():
@@ -109,8 +113,13 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
     bins: dict[str, Bin] = {}
     period = PERIOD_DEFAULT
     rotation = Rotation()
+    proposal: dict[str, object] | None = None
     for key, row in rows.items():
         if not isinstance(key, str) or not isinstance(row, dict):
+            continue
+        if key == _PROPOSAL:
+            if isinstance(row.get("moves"), list):
+                proposal = row
             continue
         if key == _CONFIG:
             days = row.get("period_days")
@@ -147,7 +156,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         # The live bin was deleted or never arrived: rotation reads as off rather than
         # as every binned account resting forever.
         rotation = replace(rotation, active=None)
-    return BinsDoc(bins=bins, rotation=rotation, period_days=period)
+    return BinsDoc(bins=bins, rotation=rotation, period_days=period, proposal=proposal)
 
 
 class BinStore:
@@ -304,3 +313,43 @@ class BinStore:
             self._db.put("bins", _CONFIG, {"period_days": days})
         self._stamp = None
         return None
+
+    def save_proposal(self, row: dict[str, object]) -> None:
+        """Keep the rebinner's diff where every window sees it, replacing any older one:
+        there is one pending proposal for the machine, like one live bin."""
+        with self._db.change(shared_db.BINS):
+            self._db.put("bins", _PROPOSAL, row)
+        self._stamp = None
+
+    def drop_proposal(self) -> None:
+        with self._db.change(shared_db.BINS):
+            self._db.drop("bins", _PROPOSAL)
+        self._stamp = None
+
+    def apply_moves(self, moves: list[tuple[str, str, str]]) -> tuple[int, int]:
+        """Apply a proposal's moves -- ``(key, from_bin, to_bin)`` each -- and drop the
+        proposal. A move whose account is no longer where the proposal thought, or whose
+        target bin is gone, is stale and skipped: the world moved since it was computed,
+        and silently forcing it would make the diff a lie. Returns (applied, stale)."""
+        applied = 0
+        stale = 0
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            bins = dict(doc.bins)
+            for key, from_bin, to_bin in moves:
+                src = bins.get(from_bin)
+                dst = bins.get(to_bin)
+                if src is None or dst is None or key not in src.members or key in dst.members:
+                    stale += 1
+                    continue
+                src = replace(src, members=tuple(m for m in src.members if m != key))
+                dst = replace(dst, members=(*dst.members, key))
+                bins[from_bin] = src
+                bins[to_bin] = dst
+                self._db.put("bins", from_bin, self._row(src))
+                self._db.put("bins", to_bin, self._row(dst))
+                applied += 1
+            self._db.drop("bins", _PROPOSAL)
+        self._stamp = None
+        log.info("proposal applied: %d move(s), %d stale", applied, stale)
+        return applied, stale

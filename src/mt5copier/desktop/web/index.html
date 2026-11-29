@@ -381,10 +381,13 @@
         <div id="bins-toolbar">
           <span class="small" id="bins-status"></span>
           <span class="toolbar-space"></span>
+          <button type="button" id="bins-recompute" class="plain-btn">Recompute bins</button>
           <button type="button" id="bins-period" class="plain-btn"></button>
           <button type="button" id="bins-stop" class="plain-btn" hidden>Stop rotation</button>
           <button type="button" id="bins-new" class="primary-btn">New bin…</button>
         </div>
+        <div id="bins-warnings" class="small" hidden></div>
+        <div id="bins-proposal" class="prop-card" hidden></div>
         <div id="bins-list"></div>
         <div id="bins-empty" class="muted" hidden>None yet. Trading every account at once means one bad week can fail the whole fleet, and prop firms close accounts that sit idle ~30 days. Make a bin per cohort, assign slave accounts into them, then activate one bin: its accounts trade, every other binned account rests, and the weekly handover itself keeps each inactivity clock reset — no heartbeat trades. Accounts in no bin are untouched.</div>
       </section>
