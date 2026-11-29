@@ -3236,3 +3236,56 @@ def test_a_pause_outranks_the_bin_in_the_report() -> None:
     # Both hold; the pause is the person's own hand on this slave, the sharper thing to say.
     action = reconcile_slave([pos()], [], slave(paused=True), resting=True)[0]
     assert action.skip_reason is SkipReason.PAUSED
+
+
+# --- the bin circuit breaker ----------------------------------------------------------------
+
+
+def test_the_bin_stop_trips_off_the_anchors_and_rests_the_wheel(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    bins.assign(key, bid)
+    bins.activate(bid, {key: 10_000.0}, now=time.time())
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        balance=10_000.0,
+        equity=9_600.0,
+    )
+    with engine._lock:
+        engine._bin_breaker(time.time())
+    doc = bins.current()
+    assert doc.rotation.retired
+    assert doc.rotation.retired_pl is not None and doc.rotation.retired_pl <= -0.03
+    assert doc.resting(key), "the stopped bin's own accounts rest too"
+    with engine._lock:  # the next tick finds it already retired and leaves it be
+        engine._bin_breaker(time.time())
+    assert bins.current().rotation.retired
+
+
+def test_a_shallower_dip_does_not_trip_the_stop(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    bins.assign(key, bid)
+    bins.activate(bid, {key: 10_000.0}, now=time.time())
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        balance=10_000.0,
+        equity=9_800.0,
+    )
+    with engine._lock:
+        engine._bin_breaker(time.time())
+    assert not bins.current().rotation.retired

@@ -2659,6 +2659,13 @@ class DesktopApi:
                 "day": day,
                 "periodDays": doc.period_days,
                 "due": due,
+                "retired": rot.retired,
+                "retiredPl": rot.retired_pl,
+                "eligibleInH": max(0.0, (rot.eligible_at - now) / 3600.0)
+                if rot.retired and rot.eligible_at is not None
+                else 0.0,
+                "stopPct": doc.stop_pct,
+                "cooldownDays": doc.cooldown_days,
             },
         }
 
@@ -2699,17 +2706,34 @@ class DesktopApi:
             return _no(why)
         return _ok("rotation stopped — every slave trades by its own settings")
 
-    def bins_activate(self, bid: str) -> dict[str, Any]:
+    def bins_activate(self, bid: str, anyway: bool = False) -> dict[str, Any]:
         """The handover: strict no-overlap. The outgoing bin's visible book must be flat
         -- its copies were winding down under the resting gate -- and any member whose
-        book cannot be read right now is said out loud rather than assumed flat."""
+        book cannot be read right now is said out loud rather than assumed flat. After a
+        stop, the cooldown gates it further: going early returns ``confirm`` for the
+        page's explicit are-you-sure, and only ``anyway`` passes the gate."""
         doc = self._bin_store.current()
         b = doc.bins.get(str(bid))
         if b is None:
             return _no("that bin is gone")
         rot = doc.rotation
-        if rot.active == str(bid):
+        if rot.active == str(bid) and not rot.retired:
             return _no(f"{b.name} is already live")
+        if rot.retired and rot.eligible_at is not None and not anyway:
+            left = rot.eligible_at - time.time()
+            if left > 0:
+                out_name = doc.bins[rot.active].name if rot.active in doc.bins else "the bin"
+                fell = f" at {rot.retired_pl:+.1%}" if rot.retired_pl is not None else ""
+                hours = f"{left / 3600.0:.0f} h" if left >= 3600 else f"{left / 60.0:.0f} min"
+                n = len(b.members)
+                return {
+                    "ok": False,
+                    "confirm": (
+                        f"{out_name} stopped{fell}. {b.name} becomes eligible in {hours}. "
+                        f"Trading it now exposes {n} fresh account{'' if n == 1 else 's'} "
+                        f"to the same week. Activate anyway?"
+                    ),
+                }
         if rot.active is not None and rot.active in doc.bins:
             out = doc.bins[rot.active]
             held, unknown = self._bin_open_count(out)
@@ -2739,6 +2763,24 @@ class DesktopApi:
     def bins_dismiss(self) -> dict[str, Any]:
         self._bin_store.drop_proposal()
         return _ok("proposal dismissed")
+
+    def bins_set_breakers(self, stop_text: str, cooldown_text: str) -> dict[str, Any]:
+        """The breaker dialog's save: the period stop percent (0 switches it off) and
+        the cooldown days the next activation stays gated after a stop."""
+        stop_said = str(stop_text or "").replace("%", "").replace(",", ".").strip()
+        try:
+            stop = float(stop_said) if stop_said else 0.0
+        except ValueError:
+            return _no(f"{stop_said!r} is not a number")
+        rest_said = str(cooldown_text or "").strip()
+        if not rest_said.isdigit():
+            return _no(f"{rest_said!r} is not a whole number of days")
+        why = self._bin_store.set_breakers(stop, int(rest_said))
+        if why is not None:
+            return _no(why)
+        if stop <= 0:
+            return _ok("period stop off — bins retire only by your hand")
+        return _ok(f"period stop at −{stop:g}%, cooldown {rest_said} day(s)")
 
     def bins_recompute(self) -> dict[str, Any]:
         """Run the rebinner and park its diff where every window sees it. Nothing moves

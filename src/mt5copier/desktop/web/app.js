@@ -3918,7 +3918,14 @@ function renderBins() {
   BN.drawn = key;
   var rot = live.rotation;
   var status = $('bins-status');
-  if (rot.active) {
+  if (rot.active && rot.retired) {
+    status.className = 'small red';
+    status.textContent = rot.activeName + ' STOPPED'
+      + (rot.retiredPl !== null && rot.retiredPl !== undefined
+        ? ' at ' + (rot.retiredPl * 100).toFixed(1) + '%' : '')
+      + ' — the wheel rests; the next activation is '
+      + (rot.eligibleInH > 0 ? 'eligible in ~' + Math.ceil(rot.eligibleInH) + ' h' : 'eligible now');
+  } else if (rot.active) {
     status.className = 'small' + (rot.due ? ' yellow' : ' muted');
     status.textContent = rot.activeName + ' is live — day ' + rot.day + ' of ' + rot.periodDays
       + (rot.due ? ' · the period is up: hand over at a flat moment' : '');
@@ -3935,6 +3942,9 @@ function renderBins() {
       : '';
   }
   $('bins-period').textContent = 'Period: ' + rot.periodDays + ' days';
+  $('bins-breakers').textContent = rot.stopPct > 0
+    ? 'Stop: −' + rot.stopPct + '% · ' + rot.cooldownDays + 'd'
+    : 'Stop: off';
   $('bins-stop').hidden = !rot.active;
   var warn = $('bins-warnings');
   warn.textContent = '';
@@ -3963,7 +3973,8 @@ function binCard(b, rot) {
   name.className = 'prop-name';
   name.textContent = b.name;
   head.appendChild(name);
-  if (b.active) head.appendChild(pill('LIVE', 'green'));
+  if (b.active && rot.retired) head.appendChild(pill('STOPPED', 'red'));
+  else if (b.active) head.appendChild(pill('LIVE', 'green'));
   else if (rot.active) head.appendChild(pill('RESTING', 'muted'));
   if (b.posture === 'conservative') head.appendChild(pill('CONSERVATIVE', 'blue'));
   var sub = document.createElement('span');
@@ -3987,7 +3998,9 @@ function binCard(b, rot) {
     el.addEventListener('click', fn);
     head.appendChild(el);
   }
+  // A stopped live bin can be resumed: a deliberate re-activation with fresh anchors.
   if (!b.active) btn('Activate', 'primary-btn', function () { binsActivateFlow(b); });
+  else if (rot.retired) btn('Resume', 'primary-btn', function () { binsActivateFlow(b); });
   btn('Add account…', 'plain-btn', function () { binsAssignFlow(b); });
   btn(b.posture === 'conservative' ? 'Mark normal' : 'Mark conservative', 'plain-btn', function () {
     bact(api().bins_posture(b.id, b.posture === 'conservative' ? 'normal' : 'conservative'));
@@ -4216,7 +4229,10 @@ function binsAssignFlow(b) {
 function binsActivateFlow(b) {
   var rot = BN.live ? BN.live.rotation : null;
   var said;
-  if (rot && rot.active) {
+  if (rot && rot.active === b.id && rot.retired) {
+    said = b.name + ' stopped this period; resuming it takes fresh equity anchors and '
+      + 'its accounts trade again. Its book must be flat first.';
+  } else if (rot && rot.active) {
     said = b.name + ' takes over from ' + rot.activeName + '. The handover needs '
       + rot.activeName + '’s book flat — open copies and resting orders block it — '
       + 'and from then on only ' + b.name + '’s accounts take new trades.';
@@ -4226,7 +4242,61 @@ function binsActivateFlow(b) {
       + 'no bin are untouched.';
   }
   confirmModal('Activate ' + b.name + '?', said, 'Activate it', false,
-    function () { bact(api().bins_activate(b.id)); });
+    function () { binsActivateGo(b, false); });
+}
+
+function binsActivateGo(b, anyway) {
+  // The cooldown gate's handshake: after a stop, activating early comes back as a
+  // `confirm` question instead of a result, and only a second, eyes-open click passes.
+  api().bins_activate(b.id, !!anyway).then(function (r) {
+    if (r && r.confirm) {
+      confirmModal('Activate ' + b.name + ' early?', r.confirm, 'Activate anyway', true,
+        function () { binsActivateGo(b, true); });
+      return;
+    }
+    toast(r.message, r.ok ? 'ok' : 'bad');
+    BN.drawn = '';
+    pollBins();
+  }, function () { toast('the engine did not answer; try again', 'bad'); });
+}
+
+function binsBreakersFlow() {
+  var rot = BN.live ? BN.live.rotation : null;
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'The circuit breaker: when the live bin’s combined equity falls this far '
+    + 'below where it started the period, the bin stops — its copies are closed, the whole '
+    + 'wheel rests — and the next activation waits out the cooldown (going early asks an '
+    + 'explicit are-you-sure). 0 switches the stop off.';
+  body.appendChild(note);
+  function field(id, label, value) {
+    var wrap = document.createElement('div');
+    wrap.className = 'field';
+    var lab = document.createElement('label');
+    lab.className = 'flabel';
+    lab.setAttribute('for', id);
+    lab.textContent = label;
+    var input = document.createElement('input');
+    input.id = id;
+    input.autocomplete = 'off';
+    input.value = value;
+    wrap.appendChild(lab);
+    wrap.appendChild(input);
+    body.appendChild(wrap);
+    return input;
+  }
+  var stop = field('bn-stop', 'Period stop, % down (0 = off)',
+    rot ? String(rot.stopPct) : '3');
+  var rest = field('bn-cool', 'Cooldown, days', rot ? String(rot.cooldownDays) : '1');
+  showModal({
+    title: 'Circuit breaker',
+    body: body,
+    confirm: 'Save the breaker',
+    onConfirm: function () { bact(api().bins_set_breakers(stop.value, rest.value)); }
+  });
+  stop.focus();
+  stop.select();
 }
 
 function binsPeriodFlow() {
@@ -6373,6 +6443,7 @@ function wire() {
   // --- rotation page ---
   $('bins-new').addEventListener('click', binsNewFlow);
   $('bins-period').addEventListener('click', binsPeriodFlow);
+  $('bins-breakers').addEventListener('click', binsBreakersFlow);
   $('bins-stop').addEventListener('click', binsStopFlow);
   $('bins-recompute').addEventListener('click', function () {
     bact(api().bins_recompute());

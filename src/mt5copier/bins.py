@@ -39,6 +39,15 @@ PERIOD_MIN, PERIOD_MAX, PERIOD_DEFAULT = 3, 30, 7
 """Days one bin stays live. The boundary is advisory -- the page says "due" and the
 person clicks; nothing rotates by itself."""
 
+STOP_MAX, STOP_DEFAULT = 50.0, 3.0
+"""The per-bin period stop: the live bin retires when its aggregate equity falls this
+far (percent) below its activation anchors. 0 switches the breaker off."""
+
+COOLDOWN_MAX, COOLDOWN_DEFAULT = 7, 1
+"""Days the next activation stays gated after a stop. The loss happened to the trader,
+not the bin: switching instantly would hand the same losing week a fresh set of
+accounts, so going early takes an explicit confirm."""
+
 _CONFIG = "config"
 _ROTATION = "rotation"
 _PROPOSAL = "proposal"
@@ -61,7 +70,16 @@ class Rotation:
     activated_at: float | None = None
     start_equity: tuple[tuple[str, float], ...] = ()
     """Each member's equity as the bin went live (those readable at that moment): the
-    period readout's anchor, and later the per-bin stop's."""
+    period readout's anchor, and the per-bin stop's."""
+    retired: bool = False
+    """The circuit breaker fired: the live bin is done for the cycle -- flattened, and
+    resting like everything else binned -- until the next activation."""
+    retired_at: float | None = None
+    retired_pl: float | None = None
+    """The aggregate period P/L (as a fraction) the stop tripped at."""
+    eligible_at: float | None = None
+    """When the next activation stops being gated behind the cooldown; activating
+    earlier takes the explicit confirm."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +89,8 @@ class BinsDoc:
     bins: dict[str, Bin]
     rotation: Rotation = Rotation()
     period_days: int = PERIOD_DEFAULT
+    stop_pct: float = STOP_DEFAULT
+    cooldown_days: int = COOLDOWN_DEFAULT
     proposal: dict[str, object] | None = None
     """The rebinner's pending diff, as saved -- raw and display-validated, because it is
     advice for a person and never read back into the algorithm."""
@@ -83,14 +103,20 @@ class BinsDoc:
 
     def resting(self, key: str | None) -> bool:
         """Whether this account's slave declines new trades right now: it is binned, a
-        bin is live, and the live bin is not its own. The one question the engine asks."""
+        bin is live, and the live bin is not its own -- or the live bin stopped, when
+        the whole wheel rests until the next activation. The one question the engine
+        asks."""
         if key is None:
             return False
         active = self.rotation.active
         if active is None or active not in self.bins:
             return False
         found = self.bin_of(key)
-        return found is not None and found[0] != active
+        if found is None:
+            return False
+        if self.rotation.retired:
+            return True
+        return found[0] != active
 
 
 EMPTY = BinsDoc(bins={})
@@ -112,6 +138,8 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
     """Forgiving, like every shared store: a malformed row is dropped, never fatal."""
     bins: dict[str, Bin] = {}
     period = PERIOD_DEFAULT
+    stop_pct = STOP_DEFAULT
+    cooldown = COOLDOWN_DEFAULT
     rotation = Rotation()
     proposal: dict[str, object] | None = None
     for key, row in rows.items():
@@ -125,6 +153,12 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
             days = row.get("period_days")
             if isinstance(days, int) and not isinstance(days, bool):
                 period = min(PERIOD_MAX, max(PERIOD_MIN, days))
+            stop = row.get("stop_pct")
+            if isinstance(stop, int | float) and not isinstance(stop, bool):
+                stop_pct = min(STOP_MAX, max(0.0, float(stop)))
+            rest = row.get("cooldown_days")
+            if isinstance(rest, int) and not isinstance(rest, bool):
+                cooldown = min(COOLDOWN_MAX, max(0, rest))
             continue
         if key == _ROTATION:
             active = row.get("active")
@@ -135,10 +169,17 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
                 for k, v in start.items():
                     if isinstance(k, str) and isinstance(v, int | float):
                         anchors.append((k, float(v)))
+            r_at = row.get("retired_at")
+            r_pl = row.get("retired_pl")
+            elig = row.get("eligible_at")
             rotation = Rotation(
                 active=active if isinstance(active, str) and active else None,
                 activated_at=float(at) if isinstance(at, int | float) else None,
                 start_equity=tuple(anchors),
+                retired=row.get("retired") is True,
+                retired_at=float(r_at) if isinstance(r_at, int | float) else None,
+                retired_pl=float(r_pl) if isinstance(r_pl, int | float) else None,
+                eligible_at=float(elig) if isinstance(elig, int | float) else None,
             )
             continue
         name = row.get("name")
@@ -156,7 +197,14 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         # The live bin was deleted or never arrived: rotation reads as off rather than
         # as every binned account resting forever.
         rotation = replace(rotation, active=None)
-    return BinsDoc(bins=bins, rotation=rotation, period_days=period, proposal=proposal)
+    return BinsDoc(
+        bins=bins,
+        rotation=rotation,
+        period_days=period,
+        stop_pct=stop_pct,
+        cooldown_days=cooldown,
+        proposal=proposal,
+    )
 
 
 class BinStore:
@@ -284,8 +332,10 @@ class BinStore:
             b = doc.bins.get(bid)
             if b is None:
                 return "that bin is gone"
-            if doc.rotation.active == bid:
+            if doc.rotation.active == bid and not doc.rotation.retired:
                 return f"{b.name} is already live"
+            # A fresh rotation row: anchors re-taken, and any stop (its own included --
+            # re-activating a stopped bin is a deliberate resume) cleared.
             self._db.put(
                 "bins",
                 _ROTATION,
@@ -306,12 +356,71 @@ class BinStore:
         log.info("rotation stopped; no bin is live")
         return None
 
+    def _config_row(self, doc: BinsDoc) -> dict[str, object]:
+        return {
+            "period_days": doc.period_days,
+            "stop_pct": doc.stop_pct,
+            "cooldown_days": doc.cooldown_days,
+        }
+
     def set_period(self, days: int) -> str | None:
         if not (PERIOD_MIN <= days <= PERIOD_MAX):
             return f"the period is {PERIOD_MIN} to {PERIOD_MAX} days"
         with self._db.change(shared_db.BINS):
-            self._db.put("bins", _CONFIG, {"period_days": days})
+            row = self._config_row(self._read())
+            row["period_days"] = days
+            self._db.put("bins", _CONFIG, row)
         self._stamp = None
+        return None
+
+    def set_breakers(self, stop_pct: float, cooldown_days: int) -> str | None:
+        """The circuit breaker's two knobs: the per-bin period stop (0 switches it off)
+        and how long the next activation stays gated after it fires."""
+        if not (0.0 <= stop_pct <= STOP_MAX):
+            return f"the stop is 0 (off) to {STOP_MAX:g} percent"
+        if not (0 <= cooldown_days <= COOLDOWN_MAX):
+            return f"the cooldown is 0 to {COOLDOWN_MAX} days"
+        with self._db.change(shared_db.BINS):
+            row = self._config_row(self._read())
+            row["stop_pct"] = stop_pct
+            row["cooldown_days"] = cooldown_days
+            self._db.put("bins", _CONFIG, row)
+        self._stamp = None
+        return None
+
+    def retire(self, pl: float, now: float, cooldown_s: float) -> str | None:
+        """The breaker's automatic half: the live bin is done for the cycle. Re-read
+        inside the change, so of several windows seeing the same trip only the first
+        writes it; the rest read "already". Flattening is the caller's (it takes the
+        engine); what must hold by the store is written here, activation stays a
+        person's click, and :meth:`activate` is what clears the stop."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            rot = doc.rotation
+            if rot.active is None:
+                return "no bin is live"
+            if rot.retired:
+                return "already retired"
+            self._db.put(
+                "bins",
+                _ROTATION,
+                {
+                    "active": rot.active,
+                    "activated_at": rot.activated_at,
+                    "start_equity": dict(rot.start_equity),
+                    "retired": True,
+                    "retired_at": now,
+                    "retired_pl": pl,
+                    "eligible_at": now + cooldown_s,
+                },
+            )
+        self._stamp = None
+        log.warning(
+            "bin %s retired at %+.2f%% for the cycle; next activation eligible in %.1f h",
+            rot.active,
+            pl * 100,
+            cooldown_s / 3600,
+        )
         return None
 
     def save_proposal(self, row: dict[str, object]) -> None:

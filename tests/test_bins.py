@@ -161,6 +161,45 @@ def test_a_proposal_is_kept_applied_and_stale_moves_skipped() -> None:
     assert s.current().proposal is None
 
 
+def test_the_stop_retires_once_and_activation_clears_it() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    s.assign(A1, a)
+    s.assign(A2, b)
+    assert s.activate(a, {A1: 10_000.0}, now=1_000.0) is None
+    assert s.retire(-0.031, now=2_000.0, cooldown_s=86_400.0) is None
+    doc = s.current()
+    rot = doc.rotation
+    assert rot.retired and rot.retired_pl == -0.031 and rot.eligible_at == 88_400.0
+    assert doc.resting(A1) and doc.resting(A2), "a stop rests the whole wheel"
+    assert s.retire(-0.05, now=2_001.0, cooldown_s=86_400.0) == "already retired"
+    # Activation -- always the person's click -- is what clears a stop; the same bin
+    # re-activating is a deliberate resume, with fresh anchors.
+    assert s.activate(a, {A1: 9_600.0}, now=3_000.0) is None
+    doc = s.current()
+    assert not doc.rotation.retired and doc.rotation.eligible_at is None
+    assert doc.rotation.start_equity == ((A1, 9_600.0),)
+    assert not doc.resting(A1) and doc.resting(A2)
+
+
+def test_nothing_live_means_nothing_to_retire() -> None:
+    assert store().retire(-0.5, now=1.0, cooldown_s=0.0) == "no bin is live"
+
+
+def test_breaker_knobs_hold_their_bounds_and_survive_the_period_knob() -> None:
+    s = store()
+    assert s.set_breakers(60.0, 1) is not None
+    assert s.set_breakers(3.0, 99) is not None
+    assert s.set_breakers(5.0, 2) is None
+    assert s.set_period(10) is None, "the knobs share a row; one save must not wipe the other"
+    doc = s.current()
+    assert (doc.stop_pct, doc.cooldown_days, doc.period_days) == (5.0, 2, 10)
+    assert s.set_breakers(0.0, 0) is None  # off is a setting, not an error
+    assert s.current().stop_pct == 0.0
+
+
 def test_two_windows_fold_into_each_other() -> None:
     a, b = store(), store()
     bid, _ = a.create("Shared")

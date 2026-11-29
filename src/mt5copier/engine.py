@@ -1738,6 +1738,7 @@ class Engine:
             self._arm_breakevens(links)
         self._news_guard(links, positions, orders, snap, dry)
         self._close_guard(links, snap, dry)
+        self._bin_breaker(time.time())
         try:
             actions = self._ledger.step(
                 positions,
@@ -2098,6 +2099,61 @@ class Engine:
         self._guard_close(tid, worst.master_ticket, ActionKind.CLOSE, note)
         if not dry and worst.slave_ticket is not None:
             self._guard_closed.setdefault(tid, set()).add(worst.slave_ticket)
+
+    def _bin_breaker(self, now: float) -> None:
+        """The per-bin period stop, the circuit breaker's automatic half: when the live
+        bin's aggregate equity sits ``stop_pct`` below its activation anchors, the bin
+        retires -- its copies are flattened and the whole wheel rests -- and the next
+        activation starts out gated behind the cooldown. Retiring is the ONLY automatic
+        act; activating the next bin is always a person's click, early only past an
+        explicit confirm (the loss happened to the trader, not the bin).
+
+        The aggregate is read off this engine's own snapshots, summed over the anchored
+        members it can see; in the core model (one profile holds every slave) that is
+        the whole bin. Caller must hold the lock.
+        """
+        doc = self._bins.current()
+        rot = doc.rotation
+        if rot.active is None or rot.retired or doc.stop_pct <= 0 or not rot.start_equity:
+            return
+        b = doc.bins.get(rot.active)
+        if b is None:
+            return
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        start_sum = 0.0
+        now_sum = 0.0
+        for key, start in rot.start_equity:
+            tid = accounts.get(key)
+            snap = self._snapshots.get(tid) if tid is not None else None
+            if snap is None or snap.equity is None or start <= 0:
+                continue
+            start_sum += start
+            now_sum += snap.equity
+        if start_sum <= 0:
+            return
+        pl = (now_sum - start_sum) / start_sum
+        if pl > -doc.stop_pct / 100.0:
+            return
+        if self._bins.retire(pl, now, doc.cooldown_days * 86400.0) is not None:
+            return  # another window wrote the same trip first; its engine flattens too
+        said = f"bin {b.name} stopped at {pl:+.1%} for the period"
+        log.warning("%s; flattening its copies", said)
+        for key in b.members:
+            tid = accounts.get(key)
+            if tid is None:
+                continue
+            for copy in self._ledger.believed(tid):
+                if not copy.guard_close:
+                    note = GuardNote("Bin stop", "closed", said, "bin_stop")
+                    self._guard_close(tid, copy.master_ticket, ActionKind.CLOSE, note)
+            for order in self._ledger.believed_orders(tid):
+                if not order.guard_close:
+                    note = GuardNote("Bin stop", "cancelled", said, "bin_stop")
+                    self._guard_close(tid, order.master_ticket, ActionKind.CANCEL, note)
 
     def _guard_close(self, tid: str, ticket: int, kind: ActionKind, note: GuardNote) -> None:
         """Close or cancel one copy for a guard; the next diff derives it."""

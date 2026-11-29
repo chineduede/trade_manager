@@ -50,6 +50,14 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " you apply or dismiss — applying waits for the live bin's book to be flat —"
             " and the page says which bin trades next (most idle first) and flags any"
             " account that would cross ~25 idle days before its turn.",
+            "The rotation wears a circuit breaker. When the live bin's combined equity"
+            " falls a set percent (default 3) below where it started the period, the bin"
+            " stops by itself: its copies are closed, the whole wheel rests, and the"
+            " Rotation page says so in red. Activating the next bin then waits out a"
+            " cooldown (default a day) — the loss happened to the trader, not the bin, so"
+            " handing a fresh set of accounts to the same week takes an explicit"
+            " are-you-sure. Both knobs live behind the Stop button on the Rotation page;"
+            " 0 switches the stop off, and activation itself stays your click, always.",
         ),
     ),
     (
