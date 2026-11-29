@@ -1,0 +1,306 @@
+"""Slave bins: cohorts of accounts that take turns trading, so one bad week cannot fail
+the whole fleet and every prop firm's ~30-day inactivity clock is reset by the rotation
+itself -- no heartbeat trades.
+
+One bin is **live** at a time; every account in any *other* bin is **resting**: its slave
+takes no new trades (the engine declines them the way a pause does), while closes,
+modifies and partials keep flowing, so a handover never orphans a copy -- the outgoing
+bin's book simply winds down. An account in *no* bin is untouched, and so is everything
+while no bin is live at all: the rotation is strictly opt-in, per account, switched on by
+the first activation.
+
+Shared by every profile and instance, like the guards and the prop containers: a table of
+:mod:`mt5copier.shared_db`, a row per bin plus two fixed rows (``config``, ``rotation``).
+Writes re-read inside one ``change`` and apply one mutation; readers re-read on the
+store's stamp. The engine asks :meth:`BinsDoc.resting` per tick through the same stamp
+cache, so an activation in any window reaches every engine within a tick.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import uuid
+from dataclasses import dataclass, replace
+
+from . import shared_db
+from .logging_setup import get_logger
+from .shared_db import SharedDb
+
+log = get_logger(__name__)
+
+NAME_MAX = 32
+"""Same bound as account and container names: bins show in the same narrow places."""
+
+POSTURES = ("normal", "conservative")
+"""A bin trades as one unit with one risk posture. ``conservative`` is the designated
+home of phase-2 and funded accounts; the rebinner (phase 3) never mixes postures."""
+
+PERIOD_MIN, PERIOD_MAX, PERIOD_DEFAULT = 3, 30, 7
+"""Days one bin stays live. The boundary is advisory -- the page says "due" and the
+person clicks; nothing rotates by itself."""
+
+_CONFIG = "config"
+_ROTATION = "rotation"
+"""The two fixed rows beside the bins. Bin ids are 8 hex characters, so neither word can
+collide with one."""
+
+
+@dataclass(frozen=True, slots=True)
+class Bin:
+    name: str
+    members: tuple[str, ...]
+    """Raw account keys (``login@server``), the identity everything shared is keyed by."""
+    posture: str = "normal"
+
+
+@dataclass(frozen=True, slots=True)
+class Rotation:
+    active: str | None = None
+    """The live bin's id, or None: rotation off, every slave trades by its own settings."""
+    activated_at: float | None = None
+    start_equity: tuple[tuple[str, float], ...] = ()
+    """Each member's equity as the bin went live (those readable at that moment): the
+    period readout's anchor, and later the per-bin stop's."""
+
+
+@dataclass(frozen=True, slots=True)
+class BinsDoc:
+    """One reading of the store, immutable, safe to hand across threads."""
+
+    bins: dict[str, Bin]
+    rotation: Rotation = Rotation()
+    period_days: int = PERIOD_DEFAULT
+
+    def bin_of(self, key: str) -> tuple[str, Bin] | None:
+        for bid, b in self.bins.items():
+            if key in b.members:
+                return bid, b
+        return None
+
+    def resting(self, key: str | None) -> bool:
+        """Whether this account's slave declines new trades right now: it is binned, a
+        bin is live, and the live bin is not its own. The one question the engine asks."""
+        if key is None:
+            return False
+        active = self.rotation.active
+        if active is None or active not in self.bins:
+            return False
+        found = self.bin_of(key)
+        return found is not None and found[0] != active
+
+
+EMPTY = BinsDoc(bins={})
+
+
+def check_name(name: str, doc: BinsDoc, but: str | None = None) -> str | None:
+    name = name.strip()
+    if not name:
+        return "the name is empty"
+    if len(name) > NAME_MAX:
+        return f"keep the name to {NAME_MAX} characters"
+    for bid, b in doc.bins.items():
+        if bid != but and b.name.casefold() == name.casefold():
+            return f"a bin called {b.name!r} already exists"
+    return None
+
+
+def _parse(rows: dict[str, object]) -> BinsDoc:
+    """Forgiving, like every shared store: a malformed row is dropped, never fatal."""
+    bins: dict[str, Bin] = {}
+    period = PERIOD_DEFAULT
+    rotation = Rotation()
+    for key, row in rows.items():
+        if not isinstance(key, str) or not isinstance(row, dict):
+            continue
+        if key == _CONFIG:
+            days = row.get("period_days")
+            if isinstance(days, int) and not isinstance(days, bool):
+                period = min(PERIOD_MAX, max(PERIOD_MIN, days))
+            continue
+        if key == _ROTATION:
+            active = row.get("active")
+            at = row.get("activated_at")
+            start = row.get("start_equity")
+            anchors: list[tuple[str, float]] = []
+            if isinstance(start, dict):
+                for k, v in start.items():
+                    if isinstance(k, str) and isinstance(v, int | float):
+                        anchors.append((k, float(v)))
+            rotation = Rotation(
+                active=active if isinstance(active, str) and active else None,
+                activated_at=float(at) if isinstance(at, int | float) else None,
+                start_equity=tuple(anchors),
+            )
+            continue
+        name = row.get("name")
+        members = row.get("members")
+        if not isinstance(name, str) or not name.strip() or not isinstance(members, list):
+            continue
+        kept = tuple(dict.fromkeys(m.strip() for m in members if isinstance(m, str) and m.strip()))
+        posture = row.get("posture")
+        bins[key] = Bin(
+            name=name.strip(),
+            members=kept,
+            posture=posture if posture in POSTURES else "normal",
+        )
+    if rotation.active is not None and rotation.active not in bins:
+        # The live bin was deleted or never arrived: rotation reads as off rather than
+        # as every binned account resting forever.
+        rotation = replace(rotation, active=None)
+    return BinsDoc(bins=bins, rotation=rotation, period_days=period)
+
+
+class BinStore:
+    """The database-backed bins, re-read when another window saves them. Every write
+    re-reads inside one ``change`` and applies one mutation, PropStore's way. Methods
+    return why the change was refused, or None when it took."""
+
+    def __init__(self, db: SharedDb | None = None) -> None:
+        self._db = db if db is not None else shared_db.get()
+        self._stamp: int | None = None
+        self._cached: BinsDoc = EMPTY
+
+    def _read(self) -> BinsDoc:
+        return _parse(self._db.load("bins"))
+
+    def current(self) -> BinsDoc:
+        try:
+            stamp = self._db.stamp(shared_db.BINS)
+            if stamp == self._stamp:
+                return self._cached
+            doc = self._read()
+        except sqlite3.Error:
+            log.exception("could not read the bins; keeping what is held")
+            return self._cached
+        self._stamp = stamp
+        self._cached = doc
+        return doc
+
+    @staticmethod
+    def _row(b: Bin) -> dict[str, object]:
+        return {"name": b.name, "members": list(b.members), "posture": b.posture}
+
+    def create(self, name: str) -> tuple[str | None, str | None]:
+        name = name.strip()
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            why = check_name(name, doc)
+            if why is not None:
+                return None, why
+            bid = uuid.uuid4().hex[:8]
+            self._db.put("bins", bid, self._row(Bin(name=name, members=())))
+        self._stamp = None
+        log.info("bin %r created (%s)", name, bid)
+        return bid, None
+
+    def rename(self, bid: str, name: str) -> str | None:
+        name = name.strip()
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            b = doc.bins.get(bid)
+            if b is None:
+                return "that bin is gone"
+            why = check_name(name, doc, but=bid)
+            if why is not None:
+                return why
+            self._db.put("bins", bid, self._row(replace(b, name=name)))
+        self._stamp = None
+        return None
+
+    def delete(self, bid: str) -> str | None:
+        """Forget a bin; its members become unbinned (they trade by their own settings).
+        The live bin is refused: retire it first, so "live" never dangles."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            b = doc.bins.get(bid)
+            if b is None:
+                return "that bin is gone"
+            if doc.rotation.active == bid:
+                return f"{b.name} is live; activate another bin or stop the rotation first"
+            self._db.drop("bins", bid)
+        self._stamp = None
+        log.info("bin %r deleted; %d account(s) unbinned", b.name, len(b.members))
+        return None
+
+    def set_posture(self, bid: str, posture: str) -> str | None:
+        if posture not in POSTURES:
+            return "that is not a posture"
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            b = doc.bins.get(bid)
+            if b is None:
+                return "that bin is gone"
+            self._db.put("bins", bid, self._row(replace(b, posture=posture)))
+        self._stamp = None
+        return None
+
+    def assign(self, key: str, bid: str | None) -> str | None:
+        """Put one account into a bin (out of whichever held it), or into none. The
+        user's own hand: the rebinner proposes, this applies -- and moving an account
+        out of the live bin rests it on the next tick, which is exactly what the move
+        says."""
+        key = key.strip()
+        if not key:
+            return "that is not an account"
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            target = None
+            if bid is not None:
+                target = doc.bins.get(bid)
+                if target is None:
+                    return "that bin is gone"
+                if key in target.members:
+                    return f"already in {target.name}"
+            held = doc.bin_of(key)
+            if held is not None:
+                hid, hb = held
+                self._db.put(
+                    "bins",
+                    hid,
+                    self._row(replace(hb, members=tuple(m for m in hb.members if m != key))),
+                )
+            if bid is not None and target is not None:
+                self._db.put(
+                    "bins", bid, self._row(replace(target, members=(*target.members, key)))
+                )
+        self._stamp = None
+        return None
+
+    def activate(self, bid: str, start_equity: dict[str, float], now: float) -> str | None:
+        """Make this bin the live one. The flat check on the outgoing bin is the
+        caller's (it takes live engine state); here is only what must hold by the store:
+        the bin exists and is not already live."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            b = doc.bins.get(bid)
+            if b is None:
+                return "that bin is gone"
+            if doc.rotation.active == bid:
+                return f"{b.name} is already live"
+            self._db.put(
+                "bins",
+                _ROTATION,
+                {"active": bid, "activated_at": now, "start_equity": dict(start_equity)},
+            )
+        self._stamp = None
+        log.info("bin %r is live (%d member(s))", b.name, len(b.members))
+        return None
+
+    def deactivate(self) -> str | None:
+        """Stop the rotation: no bin is live, nothing rests, every slave trades by its
+        own settings again."""
+        with self._db.change(shared_db.BINS):
+            self._db.put(
+                "bins", _ROTATION, {"active": None, "activated_at": None, "start_equity": {}}
+            )
+        self._stamp = None
+        log.info("rotation stopped; no bin is live")
+        return None
+
+    def set_period(self, days: int) -> str | None:
+        if not (PERIOD_MIN <= days <= PERIOD_MAX):
+            return f"the period is {PERIOD_MIN} to {PERIOD_MAX} days"
+        with self._db.change(shared_db.BINS):
+            self._db.put("bins", _CONFIG, {"period_days": days})
+        self._stamp = None
+        return None

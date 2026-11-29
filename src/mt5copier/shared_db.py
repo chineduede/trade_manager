@@ -66,6 +66,10 @@ OWNERS = "owners"
 """Which profile owns each account -- see :mod:`mt5copier.ownership`. Persistent data, not
 a runtime lock: ownership survives the owning window closing, and every other profile sees
 the account read-only until the owner lets go. Born in the database too."""
+BINS = "bins"
+"""The slave bins and their rotation -- see :mod:`mt5copier.bins`. Machine-wide like the
+guards they sit beside: which bin is live is a fact about the fleet, not a profile. Born
+in the database."""
 
 _IMPORTED = "json_imported"
 """The ``meta`` store name whose presence says the one-time JSON import has run."""
@@ -79,6 +83,7 @@ _TABLES = frozenset(
         "guard_state",
         "prop_containers",
         "account_owners",
+        "bins",
     }
 )
 
@@ -108,6 +113,7 @@ class SharedDb(SqliteStore):
         CREATE TABLE IF NOT EXISTS guard_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS prop_containers(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS account_owners(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bins(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     """
 
     @property

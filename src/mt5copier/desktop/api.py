@@ -30,6 +30,7 @@ from .. import (
     shared_data,
     shared_db,
 )
+from .. import bins as bins_mod
 from .. import config as config_mod
 from .. import profiles as profiles_mod
 from ..catalog import LISTED, CatalogStore
@@ -232,6 +233,9 @@ class DesktopApi:
         """The prop account containers, for the Prop accounts page and for resolving whose
         rules a linked account reads. Its own instance beside the engine's, like the
         catalog's: same file, mtime folds the saves together."""
+        self._bin_store = bins_mod.BinStore()
+        """The slave bins and their rotation, for the Rotation page and the cards'
+        RESTING pill. Its own instance beside the engine's, stamp-folded the same way."""
         self._window: webview.Window | None = None
         self._maximized = False
         self._logging_in: set[str] = set()
@@ -869,6 +873,7 @@ class DesktopApi:
             "marginTier": margin_tier,
             "idleDays": idle_days,
             "idleTier": idle_tier,
+            "resting": self._bin_store.current().resting(key),
         }
 
     def terminals_state(self) -> dict[str, Any]:
@@ -2415,6 +2420,203 @@ class DesktopApi:
         if own.rules:
             return _ok(f"unlinked; it reads its own {len(own.rules)} rule(s) from before again")
         return _ok("unlinked; it keeps no rules of its own now")
+
+    # --- the rotation page ------------------------------------------------------------------
+
+    def _bin_open_count(self, b: bins_mod.Bin) -> tuple[int, list[str]]:
+        """What the flat check can see on a bin's members: open positions plus resting
+        orders across every member with a readable book, and the members whose book is
+        not readable right now (no connected terminal, or a failed read)."""
+        total = 0
+        unknown: list[str] = []
+        for key in b.members:
+            view = self._view_of_account(key)
+            snap = view.snapshot if view is not None else None
+            if snap is None:
+                unknown.append(self._account_name(key))
+                continue
+            if snap.open_positions is not None:
+                total += len(snap.open_positions)
+            elif snap.positions is not None:
+                total += snap.positions
+            else:
+                unknown.append(self._account_name(key))
+                continue
+            total += len(snap.pending_orders or ())
+        return total, unknown
+
+    def bins_state(self) -> dict[str, Any]:
+        """Everything the Rotation page redraws from, in one call per poll."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        now = time.time()
+        rot = doc.rotation
+        anchors = dict(rot.start_equity)
+        binned = {k for b in doc.bins.values() for k in b.members}
+        rows = []
+        for bid, b in sorted(doc.bins.items(), key=lambda kv: kv[1].name.casefold()):
+            is_active = rot.active == bid
+            members = []
+            max_idle: int | None = None
+            start_sum = 0.0
+            now_sum = 0.0
+            for key in b.members:
+                view = self._view_of_account(key)
+                snap = view.snapshot if view is not None else None
+                equity = snap.equity if snap is not None else None
+                open_n: int | None = None
+                if snap is not None:
+                    if snap.open_positions is not None:
+                        open_n = len(snap.open_positions) + len(snap.pending_orders or ())
+                    elif snap.positions is not None:
+                        open_n = snap.positions
+                idle_days, idle_tier = self._idle_of(key, now)
+                if idle_days is not None:
+                    max_idle = idle_days if max_idle is None else max(max_idle, idle_days)
+                if is_active and key in anchors and equity is not None and anchors[key] > 0:
+                    start_sum += anchors[key]
+                    now_sum += equity
+                members.append(
+                    {
+                        "key": key,
+                        "name": self._account_name(key),
+                        "connected": self._cfg.display_name(view.cfg.terminal_id)
+                        if view is not None
+                        else None,
+                        "equity": equity,
+                        "open": open_n,
+                        "idleDays": idle_days,
+                        "idleTier": idle_tier,
+                    }
+                )
+            rows.append(
+                {
+                    "id": bid,
+                    "name": b.name,
+                    "posture": b.posture,
+                    "active": is_active,
+                    "maxIdle": max_idle,
+                    "periodPl": (now_sum - start_sum) / start_sum if start_sum > 0 else None,
+                    "members": members,
+                }
+            )
+        # Any account the copier knows, the master's and the binned aside, can join a
+        # bin -- the prop page's "linkable" reading, for the same reason: bins are
+        # machine-wide, terminals are not.
+        master_key = None
+        if self._cfg.master is not None:
+            mcfg = self._cfg.master
+            master_key = account_key(mcfg.last_login, mcfg.last_server)
+        known: dict[str, None] = {}
+        for view in self._engine.views():
+            akey = self._account_of_view(view)
+            if akey is not None:
+                known.setdefault(akey, None)
+        for tcfg in self._cfg.terminals.values():
+            akey = account_key(tcfg.last_login, tcfg.last_server)
+            if akey is not None:
+                known.setdefault(akey, None)
+        for akey in self._cfg.account_names:
+            known.setdefault(akey, None)
+        binnable = [
+            {"key": akey, "name": self._account_name(akey)}
+            for akey in known
+            if akey not in binned and akey != master_key
+        ]
+        binnable.sort(key=lambda a: str(a["name"]).casefold())
+        due = (
+            rot.active is not None
+            and rot.activated_at is not None
+            and now - rot.activated_at >= doc.period_days * 86400.0
+        )
+        day = None
+        if rot.active is not None and rot.activated_at is not None:
+            day = int((now - rot.activated_at) // 86400.0) + 1
+        return {
+            "bins": rows,
+            "binnable": binnable,
+            "rotation": {
+                "active": rot.active,
+                "activeName": doc.bins[rot.active].name if rot.active in doc.bins else None,
+                "day": day,
+                "periodDays": doc.period_days,
+                "due": due,
+            },
+        }
+
+    def bins_create(self, name: str) -> dict[str, Any]:
+        bid, why = self._bin_store.create(str(name or ""))
+        if why is not None:
+            return _no(why)
+        return {"ok": True, "id": bid, "message": f"bin {str(name).strip()!r} created"}
+
+    def bins_rename(self, bid: str, name: str) -> dict[str, Any]:
+        why = self._bin_store.rename(str(bid), str(name or ""))
+        return _no(why) if why else _ok("renamed")
+
+    def bins_delete(self, bid: str) -> dict[str, Any]:
+        why = self._bin_store.delete(str(bid))
+        return _no(why) if why else _ok("bin deleted; its accounts are unbinned")
+
+    def bins_posture(self, bid: str, posture: str) -> dict[str, Any]:
+        why = self._bin_store.set_posture(str(bid), str(posture))
+        return _no(why) if why else _ok(f"posture set to {posture}")
+
+    def bins_assign(self, key: str, bid: str | None) -> dict[str, Any]:
+        why = self._bin_store.assign(str(key), str(bid) if bid else None)
+        if why is not None:
+            return _no(why)
+        return _ok("moved" if bid else "unbinned; it trades by its own settings")
+
+    def bins_period(self, days_text: str) -> dict[str, Any]:
+        said = str(days_text or "").strip()
+        if not said.isdigit():
+            return _no(f"{said!r} is not a whole number of days")
+        why = self._bin_store.set_period(int(said))
+        return _no(why) if why else _ok(f"period set to {said} days")
+
+    def bins_stop(self) -> dict[str, Any]:
+        why = self._bin_store.deactivate()
+        if why is not None:
+            return _no(why)
+        return _ok("rotation stopped — every slave trades by its own settings")
+
+    def bins_activate(self, bid: str) -> dict[str, Any]:
+        """The handover: strict no-overlap. The outgoing bin's visible book must be flat
+        -- its copies were winding down under the resting gate -- and any member whose
+        book cannot be read right now is said out loud rather than assumed flat."""
+        doc = self._bin_store.current()
+        b = doc.bins.get(str(bid))
+        if b is None:
+            return _no("that bin is gone")
+        rot = doc.rotation
+        if rot.active == str(bid):
+            return _no(f"{b.name} is already live")
+        if rot.active is not None and rot.active in doc.bins:
+            out = doc.bins[rot.active]
+            held, unknown = self._bin_open_count(out)
+            if held:
+                return _no(
+                    f"{out.name} still holds {held} open trade(s) or order(s); "
+                    "the wheel waits for a flat book"
+                )
+            if unknown:
+                return _no(
+                    f"cannot read the book of {', '.join(unknown)} in {out.name}; "
+                    "connect it (or unbin it) before handing over"
+                )
+        equity: dict[str, float] = {}
+        for key in b.members:
+            view = self._view_of_account(key)
+            if view is not None and view.snapshot is not None and view.snapshot.equity is not None:
+                equity[key] = view.snapshot.equity
+        why = self._bin_store.activate(str(bid), equity, time.time())
+        if why is not None:
+            return _no(why)
+        n = len(b.members)
+        return _ok(
+            f"bin {b.name} is live: {n} account{'' if n == 1 else 's'} trading, the rest resting"
+        )
 
     # --- the news page ----------------------------------------------------------------------
     # The calendar as the feed says it, and against each release what the news rules will

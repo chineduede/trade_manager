@@ -1,0 +1,148 @@
+"""Slave bins: the store, and who rests when.
+
+The engine's side (a resting slave declines new trades pause-style) is exercised in
+test_reconcile beside the paused tests; here is the shared store itself -- membership,
+activation, the rotation reading as off whenever its live bin is gone, and the forgiving
+parse every shared store promises.
+"""
+
+from __future__ import annotations
+
+from mt5copier import shared_db
+from mt5copier.bins import BinStore
+
+A1, A2, A3 = "1001@Firm-A", "2002@Firm-B", "3003@Firm-C"
+
+
+def store() -> BinStore:
+    return BinStore()  # the suite isolates APPDATA, so the default database is a tmp one
+
+
+def test_create_assign_and_move() -> None:
+    s = store()
+    a, why = s.create("Bin A")
+    assert why is None and a is not None
+    b, _ = s.create("Bin B")
+    assert b is not None
+    assert s.assign(A1, a) is None
+    assert s.assign(A1, a) == "already in Bin A"
+    assert s.assign(A1, b) is None, "a move, never a second home"
+    doc = s.current()
+    assert doc.bins[a].members == ()
+    assert doc.bins[b].members == (A1,)
+    assert s.assign(A1, None) is None
+    assert s.current().bin_of(A1) is None
+    assert s.assign("", a) is not None
+    assert s.assign(A1, "gone") == "that bin is gone"
+
+
+def test_nobody_rests_until_a_bin_is_live() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    s.assign(A1, a)
+    s.assign(A2, b)
+    doc = s.current()
+    assert not doc.resting(A1) and not doc.resting(A2)
+    assert s.activate(a, {A1: 10_000.0}, now=1000.0) is None
+    doc = s.current()
+    assert not doc.resting(A1), "the live bin trades"
+    assert doc.resting(A2), "every other binned account rests"
+    assert not doc.resting(A3), "an unbinned account never rests"
+    assert not doc.resting(None)
+
+
+def test_activation_anchors_and_handover() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    s.assign(A1, a)
+    s.assign(A2, b)
+    assert s.activate(a, {A1: 10_000.0}, now=1000.0) is None
+    assert s.activate(a, {}, now=1000.0) == "A is already live"
+    rot = s.current().rotation
+    assert rot.active == a and rot.activated_at == 1000.0
+    assert rot.start_equity == ((A1, 10_000.0),)
+    assert s.activate(b, {A2: 5_000.0}, now=2000.0) is None
+    doc = s.current()
+    assert doc.resting(A1) and not doc.resting(A2)
+    assert doc.rotation.start_equity == ((A2, 5_000.0),)
+
+
+def test_the_live_bin_cannot_be_deleted() -> None:
+    s = store()
+    a, _ = s.create("Alpha")
+    assert a is not None
+    assert s.activate(a, {}, now=1.0) is None
+    why = s.delete(a)
+    assert why is not None and "live" in why
+    assert s.deactivate() is None
+    assert s.current().rotation.active is None
+    assert s.delete(a) is None
+
+
+def test_a_vanished_live_bin_reads_as_rotation_off() -> None:
+    # Another version of the app may drop the row anyway. ``active`` pointing at nothing
+    # must read as "off", never as every binned account resting forever.
+    s = store()
+    a, _ = s.create("Alpha")
+    b, _ = s.create("Beta")
+    assert a is not None and b is not None
+    s.assign(A1, b)
+    assert s.activate(a, {}, now=1.0) is None
+    db = shared_db.get()
+    with db.change(shared_db.BINS):
+        db.drop("bins", a)
+    assert s.current().rotation.active is None
+    assert not s.current().resting(A1)
+
+
+def test_period_and_posture_bounds() -> None:
+    s = store()
+    assert s.set_period(2) is not None
+    assert s.set_period(31) is not None
+    assert s.set_period(10) is None
+    assert s.current().period_days == 10
+    a, _ = s.create("A")
+    assert a is not None
+    assert s.set_posture(a, "conservative") is None
+    assert s.current().bins[a].posture == "conservative"
+    assert s.set_posture(a, "wild") is not None
+
+
+def test_names_are_bounded_and_unique() -> None:
+    s = store()
+    _, why = s.create(" ")
+    assert why == "the name is empty"
+    _, why = s.create("x" * 33)
+    assert why is not None and "32" in why
+    bid, _ = s.create("Week A")
+    assert bid is not None
+    _, why = s.create("week a")
+    assert why is not None and "already exists" in why
+    assert s.rename(bid, "Week B") is None
+    assert s.current().bins[bid].name == "Week B"
+
+
+def test_junk_rows_read_as_empty() -> None:
+    db = shared_db.get()
+    with db.change(shared_db.BINS):
+        db.put("bins", "bad00001", {"name": "", "members": []})
+        db.put("bins", "good0001", {"name": "Kept", "members": [A1, "", 7, A1], "posture": "wild"})
+        db.put("bins", "config", {"period_days": "soon"})
+    doc = store().current()
+    assert list(doc.bins) == ["good0001"]
+    assert doc.bins["good0001"].members == (A1,), "blanks and repeats dropped"
+    assert doc.bins["good0001"].posture == "normal", "an unknown posture reads as normal"
+    assert doc.period_days == 7, "a junk period reads as the default"
+
+
+def test_two_windows_fold_into_each_other() -> None:
+    a, b = store(), store()
+    bid, _ = a.create("Shared")
+    assert bid is not None
+    assert bid in b.current().bins  # b re-reads on the store's stamp
+    assert b.assign(A1, bid) is None
+    assert a.current().bins[bid].members == (A1,)

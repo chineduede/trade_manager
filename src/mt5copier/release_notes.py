@@ -32,6 +32,14 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " firm's minimum trading days and the stage's deadline, under the new Details…"
             " button on the chain's card. All optional — they inform planning readouts and"
             " nothing enforces them.",
+            "Bin rotation, the manual half. The new Rotation page groups slave accounts"
+            " into bins and makes one bin live at a time: a resting bin's accounts take no"
+            " new trades — copies they hold stay managed to their natural close, so a"
+            " handover can never orphan anything — and the wheel turning is what keeps"
+            " every inactivity clock reset, with no heartbeat trades. Activating is always"
+            " your click: the handover waits for the outgoing bin's book to be flat and"
+            " says so when it is not. Accounts in no bin, and everything while no bin is"
+            " live, trade exactly as before. Bins reach every profile, like guards.",
         ),
     ),
     (

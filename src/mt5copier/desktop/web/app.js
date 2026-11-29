@@ -1342,7 +1342,7 @@ var T = {
 var modalOnConfirm = null;
 var modalOnClose = null;
 
-var PAGES = ['trading', 'terminals', 'guards', 'prop', 'news', 'history', 'settings', 'help', 'tdetail'];
+var PAGES = ['trading', 'terminals', 'guards', 'prop', 'bins', 'news', 'history', 'settings', 'help', 'tdetail'];
 
 // --- the page polls, registered once ------------------------------------------------------
 // Every nav page polls the same way: nothing while the page is elsewhere, else ask the
@@ -1718,6 +1718,9 @@ function terminalCard(c, live) {
   // The inactivity clock speaks up only once it is worth hearing (3 weeks without a
   // fill); a quietly resting account stays a quiet card.
   if (c.idleTier) head.appendChild(pill('IDLE ' + c.idleDays + 'D', c.idleTier));
+  // Why this slave takes no new trades, said where its trades would show: its bin is
+  // waiting for its turn on the Rotation page.
+  if (c.resting) head.appendChild(pill('RESTING', 'blue'));
 
   if (c.role === 'unassigned') {
     // A detected terminal: what it is and whether it could connect, nothing more.
@@ -3894,6 +3897,267 @@ function propLinkForm(c, a) {
   }, function () { toast('The engine did not answer; try again.', 'bad'); });
 }
 
+// --- the rotation page -----------------------------------------------------------------------
+// Slave accounts in bins, one bin live at a time. The store is machine-wide (shared.db);
+// the engine gates resting bins' slaves itself, so this page only arranges and activates.
+var BN = { live: null, drawn: '' };
+
+var pollBins = statePoll('bins', 1000, function () {
+  return api().bins_state();
+}, BN, function () { renderBins(); });
+
+function bact(promise) {
+  pageAct(promise, BN, pollBins);
+}
+
+function renderBins() {
+  var live = BN.live;
+  if (!live) return;
+  var key = JSON.stringify(live);
+  if (key === BN.drawn) return;
+  BN.drawn = key;
+  var rot = live.rotation;
+  var status = $('bins-status');
+  if (rot.active) {
+    status.className = 'small' + (rot.due ? ' yellow' : ' muted');
+    status.textContent = rot.activeName + ' is live — day ' + rot.day + ' of ' + rot.periodDays
+      + (rot.due ? ' · the period is up: hand over at a flat moment' : '');
+  } else {
+    status.className = 'small muted';
+    status.textContent = live.bins.length
+      ? 'rotation off — every slave trades by its own settings; activate a bin to start the wheel'
+      : '';
+  }
+  $('bins-period').textContent = 'Period: ' + rot.periodDays + ' days';
+  $('bins-stop').hidden = !rot.active;
+  var list = $('bins-list');
+  list.textContent = '';
+  live.bins.forEach(function (b) { list.appendChild(binCard(b, rot)); });
+  $('bins-empty').hidden = !!live.bins.length;
+  $('bins-note').hidden = !live.bins.length;
+}
+
+function binCard(b, rot) {
+  var card = document.createElement('div');
+  card.className = 'prop-card' + (b.active ? ' bin-live' : '');
+
+  var head = document.createElement('div');
+  head.className = 'prop-head';
+  var name = document.createElement('span');
+  name.className = 'prop-name';
+  name.textContent = b.name;
+  head.appendChild(name);
+  if (b.active) head.appendChild(pill('LIVE', 'green'));
+  else if (rot.active) head.appendChild(pill('RESTING', 'muted'));
+  if (b.posture === 'conservative') head.appendChild(pill('CONSERVATIVE', 'blue'));
+  var sub = document.createElement('span');
+  sub.className = 'muted small';
+  var bits = [b.members.length + ' account' + (b.members.length === 1 ? '' : 's')];
+  if (b.maxIdle !== null && b.maxIdle !== undefined) bits.push('most idle ' + b.maxIdle + 'd');
+  if (b.periodPl !== null && b.periodPl !== undefined) {
+    bits.push('period ' + (b.periodPl >= 0 ? '+' : '') + (b.periodPl * 100).toFixed(1) + '%');
+  }
+  sub.textContent = bits.join(' · ');
+  head.appendChild(sub);
+  var space = document.createElement('span');
+  space.className = 'toolbar-space';
+  head.appendChild(space);
+
+  function btn(label, cls, fn) {
+    var el = document.createElement('button');
+    el.type = 'button';
+    el.className = cls;
+    el.textContent = label;
+    el.addEventListener('click', fn);
+    head.appendChild(el);
+  }
+  if (!b.active) btn('Activate', 'primary-btn', function () { binsActivateFlow(b); });
+  btn('Add account…', 'plain-btn', function () { binsAssignFlow(b); });
+  btn(b.posture === 'conservative' ? 'Mark normal' : 'Mark conservative', 'plain-btn', function () {
+    bact(api().bins_posture(b.id, b.posture === 'conservative' ? 'normal' : 'conservative'));
+  });
+  btn('Rename', 'plain-btn', function () { binsRenameFlow(b); });
+  btn('Delete', 'danger-btn', function () { binsDeleteFlow(b); });
+  card.appendChild(head);
+
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  if (!b.members.length) {
+    var none = document.createElement('div');
+    none.className = 'muted small prop-stage';
+    none.textContent = 'empty — add the accounts this bin trades as one unit';
+    rows.appendChild(none);
+  }
+  b.members.forEach(function (m) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage' + (b.active ? ' current' : '');
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = m.name;
+    if (m.name !== m.key) who.dataset.tip = m.key;
+    row.appendChild(who);
+    var where = document.createElement('span');
+    where.className = 'muted small';
+    where.textContent = m.connected ? 'on ' + m.connected : 'not connected';
+    row.appendChild(where);
+    var book = document.createElement('span');
+    book.className = 'muted small mono';
+    book.textContent = (m.open === null || m.open === undefined ? '? open' : m.open + ' open')
+      + (m.equity === null || m.equity === undefined ? '' : ' · ' + money(m.equity));
+    row.appendChild(book);
+    if (m.idleTier) {
+      row.appendChild(pill('IDLE ' + m.idleDays + 'D', m.idleTier));
+    } else if (m.idleDays !== null && m.idleDays !== undefined) {
+      var ago = document.createElement('span');
+      ago.className = 'muted small';
+      ago.textContent = m.idleDays === 0 ? 'traded today' : 'last fill ' + m.idleDays + 'd ago';
+      row.appendChild(ago);
+    }
+    var gap = document.createElement('span');
+    gap.className = 'toolbar-space';
+    row.appendChild(gap);
+    var out = document.createElement('button');
+    out.type = 'button';
+    out.className = 'linklike muted';
+    out.textContent = 'Unbin';
+    out.addEventListener('click', function () {
+      bact(api().bins_assign(m.key, null));
+    });
+    row.appendChild(out);
+    rows.appendChild(row);
+  });
+  card.appendChild(rows);
+  return card;
+}
+
+function binsNameModal(title, start, go, fn) {
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'Name the bin the way you say it — the cohort, not the week. '
+    + 'Up to 32 characters, and no two alike.';
+  body.appendChild(note);
+  var field = document.createElement('div');
+  field.className = 'field';
+  var label = document.createElement('label');
+  label.className = 'flabel';
+  label.setAttribute('for', 'bn-name');
+  label.textContent = 'Name';
+  var input = document.createElement('input');
+  input.id = 'bn-name';
+  input.autocomplete = 'off';
+  input.maxLength = 32;
+  input.value = start || '';
+  field.appendChild(label);
+  field.appendChild(input);
+  body.appendChild(field);
+  showModal({
+    title: title,
+    body: body,
+    confirm: go,
+    onConfirm: function () { fn(input.value); }
+  });
+  input.focus();
+  input.select();
+}
+
+function binsNewFlow() {
+  binsNameModal('New bin', '', 'Create it', function (name) {
+    bact(api().bins_create(name));
+  });
+}
+
+function binsRenameFlow(b) {
+  binsNameModal('Rename ' + b.name, b.name, 'Save the name', function (name) {
+    bact(api().bins_rename(b.id, name));
+  });
+}
+
+function binsDeleteFlow(b) {
+  confirmModal(
+    'Delete ' + b.name + '?',
+    'Its accounts become unbinned and trade by their own settings again. '
+    + 'Nothing is closed or logged out.',
+    'Delete it', true,
+    function () { bact(api().bins_delete(b.id)); }
+  );
+}
+
+function binsAssignFlow(b) {
+  var live = BN.live;
+  if (!live) return;
+  if (!live.binnable.length) {
+    toast('No account to add: every slave account the copier knows is already binned.', 'bad');
+    return;
+  }
+  var options = live.binnable.map(function (a) {
+    return {
+      label: a.name,
+      sub: a.name === a.key ? '' : a.key,
+      fn: function () { bact(api().bins_assign(a.key, b.id)); }
+    };
+  });
+  pickModal('Add which account to ' + b.name + '?', options, 'search name, account id, server…');
+}
+
+function binsActivateFlow(b) {
+  var rot = BN.live ? BN.live.rotation : null;
+  var said;
+  if (rot && rot.active) {
+    said = b.name + ' takes over from ' + rot.activeName + '. The handover needs '
+      + rot.activeName + '’s book flat — open copies and resting orders block it — '
+      + 'and from then on only ' + b.name + '’s accounts take new trades.';
+  } else {
+    said = 'This starts the rotation: ' + b.name + '’s accounts trade, and every other '
+      + 'binned account rests (no new trades; open copies stay managed). Accounts in '
+      + 'no bin are untouched.';
+  }
+  confirmModal('Activate ' + b.name + '?', said, 'Activate it', false,
+    function () { bact(api().bins_activate(b.id)); });
+}
+
+function binsPeriodFlow() {
+  var rot = BN.live ? BN.live.rotation : null;
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'How long one bin stays live. The page says when the period is up; '
+    + 'nothing hands over by itself. 3 to 30 days — with weekly bins, up to 4 bins keep '
+    + 'every account inside a ~21-day idle gap.';
+  body.appendChild(note);
+  var field = document.createElement('div');
+  field.className = 'field';
+  var label = document.createElement('label');
+  label.className = 'flabel';
+  label.setAttribute('for', 'bn-period');
+  label.textContent = 'Days';
+  var input = document.createElement('input');
+  input.id = 'bn-period';
+  input.autocomplete = 'off';
+  input.value = rot ? String(rot.periodDays) : '7';
+  field.appendChild(label);
+  field.appendChild(input);
+  body.appendChild(field);
+  showModal({
+    title: 'Rotation period',
+    body: body,
+    confirm: 'Save the period',
+    onConfirm: function () { bact(api().bins_period(input.value)); }
+  });
+  input.focus();
+  input.select();
+}
+
+function binsStopFlow() {
+  confirmModal(
+    'Stop the rotation?',
+    'No bin is live afterwards: nothing rests, every slave trades by its own settings, '
+    + 'and the inactivity clocks are on their own — watch the idle badges.',
+    'Stop it', true,
+    function () { bact(api().bins_stop()); }
+  );
+}
+
 // --- the news page -------------------------------------------------------------------------
 // The week's calendar, and against each release what the news rules will do. The engine
 // words the GUARD column from the rules' own parameters; this page only filters and draws.
@@ -5992,6 +6256,11 @@ function wire() {
 
   // --- prop accounts page ---
   $('pp-new').addEventListener('click', propNewFlow);
+
+  // --- rotation page ---
+  $('bins-new').addEventListener('click', binsNewFlow);
+  $('bins-period').addEventListener('click', binsPeriodFlow);
+  $('bins-stop').addEventListener('click', binsStopFlow);
 
   // --- settings page ---
   CFG_INPUTS.forEach(function (id) {

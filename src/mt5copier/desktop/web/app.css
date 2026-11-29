@@ -846,8 +846,8 @@ body.dragging-terminals .zone-cue { display: inline-block; }
 .pill.green { color: var(--green); }
 
 /* --- the prop accounts page --- */
-#prop-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; }
-#prop-list { display: flex; flex-direction: column; gap: 16px; }
+#prop-toolbar, #bins-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; }
+#prop-list, #bins-list { display: flex; flex-direction: column; gap: 16px; }
 .prop-card {
   border: 1px solid var(--hairline);
   border-radius: 10px;
@@ -868,7 +868,8 @@ body.dragging-terminals .zone-cue { display: inline-block; }
 .prop-stage-tag { font-size: 12px; font-weight: 600; min-width: 118px; }
 .prop-stage-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .prop-stage:not(.current) .prop-stage-name { color: var(--muted); font-weight: 500; }
-#prop-note { max-width: 760px; }
+#prop-note, #bins-note { max-width: 760px; }
+.prop-card.bin-live { border-color: var(--green); }
 
 /* --- the settings page ----------------------------------------------------------------------
    The copier's own settings, the TUI g form as cards: this profile, connection, terminals

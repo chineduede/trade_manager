@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import ownership, role_actions
+from .bins import BinStore
 from .breakeven import (
     breakeven_level,
     buffer_distance,
@@ -345,6 +346,9 @@ class Engine:
         self._props = PropStore(shared_db)
         """The prop account containers: a linked account reads its rules under its
         container's identity."""
+        self._bins = BinStore(shared_db)
+        """The slave bins and their rotation: a slave whose account sits in a resting
+        bin declines new trades pause-style (read per tick, stamp-cached)."""
         self._guards = GuardBook(
             guards if guards is not None else GuardsDoc(),
             shared_db,
@@ -3127,6 +3131,7 @@ class Engine:
         """
         timeout = self._cfg.heartbeat_timeout_s
         monotonic_now = time.monotonic()
+        bins_doc = self._bins.current()
         links: list[SlaveLink] = []
         for cfg in self._cfg.slaves:
             if not cfg.enabled or cfg.hidden:
@@ -3146,6 +3151,7 @@ class Engine:
                     connected=connected,
                     gate=self._gate(cfg.terminal_id, snap),
                     master_manages=self._cfg.manages(cfg),
+                    resting=bins_doc.resting(self._account_of(cfg.terminal_id)),
                 )
             )
         return links
