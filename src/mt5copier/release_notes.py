@@ -18,6 +18,18 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.1",
+        "2026-11-30",
+        (
+            "Recompute bins now weighs an account's allocation too. An account's worth"
+            " to the balancer was its challenge fee scaled by phase; the entered initial"
+            " balance now tilts it as well — gently, so a $200k account counts twice a"
+            " $50k one, not four times — and big accounts spread across bins instead of"
+            " piling into one. An account with no initial balance entered weighs as"
+            " before.",
+        ),
+    ),
+    (
         "0.2.0",
         "2026-11-30",
         (

@@ -28,7 +28,7 @@ bins, fragility clustering, and churn against the seed.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import ceil
+from math import ceil, sqrt
 from statistics import pstdev
 
 from .bins import Bin
@@ -56,6 +56,19 @@ def stage_mult(stage: int) -> float:
     return STAGE_MULT.get(stage, STAGE_MULT_FUNDED)
 
 
+ALLOC_REFERENCE = 50_000.0
+"""The allocation a multiplier of 1 means: an account's entered initial balance is
+measured against this, square-rooted so size tilts the value without drowning the fee
+-- a $200k account counts twice a $50k one, not four times."""
+
+
+def alloc_mult(initial_balance: float | None) -> float:
+    """Unknown or senseless allocation is neutral, never a crash."""
+    if not initial_balance or initial_balance <= 0:
+        return 1.0
+    return sqrt(initial_balance / ALLOC_REFERENCE)
+
+
 @dataclass(frozen=True, slots=True)
 class AccountFacts:
     """Everything the binner may know about one account. Unknown is a value here, never
@@ -68,7 +81,8 @@ class AccountFacts:
     """The entered phase: 1-3 are evaluation phases, 4+ is funded. Phase 2 and up want
     the conservative bin."""
     value: float
-    """fee_paid x stage multiplier: what failing this account would burn."""
+    """fee_paid x stage multiplier x allocation multiplier: what failing this account
+    would burn, tilted by its size."""
     risk_limit: float | None = None
     """Its daily-loss cap as a percent of initial balance, when a rule says one."""
     fragility: float = 0.0

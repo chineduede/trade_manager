@@ -2511,7 +2511,7 @@ class DesktopApi:
             key=key,
             firm=firm,
             stage=stage,
-            value=(fee if fee else 100.0) * binner.stage_mult(stage),
+            value=(fee if fee else 100.0) * binner.stage_mult(stage) * binner.alloc_mult(initial),
             risk_limit=risk_limit,
             fragility=fragility,
             days_idle=self._idle_of(key, now)[0],

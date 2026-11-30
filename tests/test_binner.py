@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from mt5copier.binner import (
     AccountFacts,
+    alloc_mult,
     bootstrap,
     derive_k,
     idle_warnings,
@@ -295,3 +296,15 @@ def test_place_keeps_firms_apart_until_they_outgrow_the_bins() -> None:
     bid, note = place(one, all2, "2@ftmo-y")
     assert bid == "a", "the firm outgrew the bins: allowed"
     assert "more accounts than bins can separate" in (note or "")
+
+
+# --- allocation multiplier -----------------------------------------------------------------
+
+
+def test_alloc_mult_tilts_by_size_without_drowning_the_fee() -> None:
+    assert alloc_mult(50_000.0) == 1.0
+    assert alloc_mult(200_000.0) == 2.0, "4x the allocation counts twice, not four times"
+    assert alloc_mult(12_500.0) == 0.5
+    assert alloc_mult(None) == 1.0, "no entered initial balance stays neutral"
+    assert alloc_mult(0.0) == 1.0
+    assert alloc_mult(-5.0) == 1.0
