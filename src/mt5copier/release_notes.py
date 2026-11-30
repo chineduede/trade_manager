@@ -18,8 +18,8 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
-        "0.1.12",
-        "2026-11-29",
+        "0.2.0",
+        "2026-11-30",
         (
             "The copier now remembers when a trade last filled on each account, and says"
             " so where it matters for a prop firm's 30-day inactivity rule. A card whose"
