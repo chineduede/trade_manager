@@ -230,7 +230,7 @@ def test_bootstrap_gives_phase2_a_conservative_bin_even_in_a_tiny_fleet() -> Non
 
 
 def test_bootstrap_of_an_all_funded_fleet_makes_every_bin_conservative() -> None:
-    all_facts = by_key([facts(f"{i}@firm{i}-x", stage=3, value=600.0) for i in range(1, 6)])
+    all_facts = by_key([facts(f"{i}@firm{i}-x", stage=4, value=600.0) for i in range(1, 6)])
     got = bootstrap(all_facts)
     assert len(got.groups) == 2
     assert all(posture == "conservative" for posture, _ in got.groups)

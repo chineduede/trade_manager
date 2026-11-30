@@ -51,7 +51,7 @@ lives on heartbeat trades.)
 | Progress to target (equity vs target) | value | equity readout + rules |
 | Distance to breach (daily/max DD headroom, trailing vs static) | fragility, bin posture | guards store + equity |
 | **Days idle** (last fill timestamp) | rotation ordering + countdown backstop | **NEW: persist last-fill per account** (shared.db) |
-| Min trading days remaining / deadline | cycle scheduling checks | per-firm, manual field |
+| **Phase** (1–3, funded) | value multiplier + conservative posture | **entered at designation / Details…** — never inferred from chain length or live/demo (min-days/deadline fields were dropped: nothing consumed them) |
 | Open positions? | pins account to current bin | live copier state |
 
 Derived:

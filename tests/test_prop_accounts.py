@@ -1,247 +1,172 @@
-"""Prop account containers: the store, and the rules resolving through them.
+"""Per-account prop facts: the store, and the one-time fold of the retired containers.
 
-What the feature promises: a linked account reads and writes its guard *rules* under its
-container's identity, so a new stage is held to the same rules object as the old one --
-while everything stateful (latches, day anchors, trade counts) stays the raw account's
-own. The store half is exercised directly; the resolution half through a GuardBook with
-two stages linked into one chain.
+What the feature promises: the designation and its details (company, phase, fee, the
+login carried on from) are plain facts on the account itself -- nothing resolves, guard
+rules are keyed by the raw account always, and inheritance is the api's copy-once at
+mark-time, not this store's business. The fold carries old container chains over once:
+every stage becomes a prop account chained by ``continues``, and the rules a chain kept
+under ``prop:<id>`` land on the current stage's own key.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from mt5copier import shared_db
-from mt5copier.guards import AccountGuards, GuardBook, GuardRule, GuardsDoc
-from mt5copier.prop_accounts import PROP_PREFIX, PropStore, check_name
-from mt5copier.protocol import Snapshot, WorkerState
-from mt5copier.shared_db import SharedDb
+from mt5copier.prop_accounts import (
+    PROP_PREFIX,
+    Facts,
+    FactsStore,
+    check,
+    fold_containers,
+)
 
 STAGE1 = "1001@Prop-Demo"
 STAGE2 = "2002@Prop-Live"
 LOOSE = "3003@Elsewhere"
 
 
-def store() -> PropStore:
-    return PropStore()  # the suite isolates APPDATA, so the default database is a tmp one
+def store() -> FactsStore:
+    return FactsStore()  # the suite isolates APPDATA, so the default database is a tmp one
 
 
 # --- the store ---------------------------------------------------------------------------------
 
 
-def test_create_link_and_resolve() -> None:
+def test_save_and_read_back() -> None:
     s = store()
-    cid, why = s.create("FTMO 100k")
-    assert why is None and cid
-    assert s.link(cid, STAGE1) is None
-    doc = s.current()
-    assert doc.rules_key(STAGE1) == PROP_PREFIX + cid
-    assert doc.rules_key(LOOSE) == LOOSE
-    assert doc.rules_key(None) is None
-    assert doc.containers[cid].current == STAGE1
+    f = Facts(is_prop=True, company="FTMO", phase=2, fee_paid=155.0, continues=STAGE1)
+    assert s.save(STAGE2, f) is None
+    got = s.current().of(STAGE2)
+    assert got == f
+    assert s.current().of(LOOSE) == Facts()  # unknown reads as the empty facts
+    assert s.current().of(None) == Facts()
 
 
-def test_linking_again_appends_and_moves_current() -> None:
+def test_validation_is_the_one_rulebook() -> None:
     s = store()
-    cid, _ = s.create("Chain")
-    assert cid is not None
-    s.link(cid, STAGE1)
-    assert s.link(cid, STAGE2) is None
-    c = s.current().containers[cid]
-    assert c.stages == (STAGE1, STAGE2)
-    assert c.current == STAGE2
-    # Both stages resolve to the one identity: the old stage is kept, not forgotten.
-    assert s.current().rules_key(STAGE1) == s.current().rules_key(STAGE2)
+    assert s.save("", Facts()) == "that is not an account"
+    assert s.save(STAGE1, Facts(phase=7)) == "the phase is 1 to 3, or 4 for funded"
+    assert s.save(STAGE1, Facts(fee_paid=-1.0)) == "the fee cannot be negative"
+    assert s.save(STAGE1, Facts(company="x" * 33)) is not None
+    assert s.save(STAGE1, Facts(continues=STAGE1)) == "an account cannot continue itself"
+    assert check(STAGE1, Facts(company="x" * 32)) is None
 
 
-def test_one_account_lives_in_one_chain() -> None:
+def test_toggle_off_keeps_the_details() -> None:
+    """Flipping the switch must not destroy data: off keeps everything entered, and
+    only the explicit forget clears it."""
     s = store()
-    a, _ = s.create("A")
-    b, _ = s.create("B")
-    assert a is not None and b is not None
-    s.link(a, STAGE1)
-    why = s.link(b, STAGE1)
-    assert why is not None and "'A'" in why
-    why = s.link(a, STAGE1)
-    assert why is not None and "stage 1" in why
-
-
-def test_link_refuses_non_accounts() -> None:
-    s = store()
-    cid, _ = s.create("A")
-    assert cid is not None
-    assert s.link(cid, "") is not None
-    assert s.link(cid, PROP_PREFIX + "deadbeef") is not None
-    assert s.link("nope", STAGE1) == "that prop account is gone"
-
-
-def test_unlink_falls_back_to_the_raw_key() -> None:
-    s = store()
-    cid, _ = s.create("A")
-    assert cid is not None
-    s.link(cid, STAGE1)
-    s.link(cid, STAGE2)
-    assert s.unlink(cid, STAGE1) is None
-    doc = s.current()
-    assert doc.rules_key(STAGE1) == STAGE1
-    assert doc.containers[cid].stages == (STAGE2,)
-    assert s.unlink(cid, STAGE1) == "that account is not in this chain"
-
-
-def test_delete_releases_every_stage() -> None:
-    s = store()
-    cid, _ = s.create("A")
-    assert cid is not None
-    s.link(cid, STAGE1)
-    assert s.delete(cid) is None
-    assert s.current().containers == {}
-    assert s.current().rules_key(STAGE1) == STAGE1
-    assert s.delete(cid) == "that prop account is gone"
-
-
-def test_names_are_bounded_and_unique() -> None:
-    s = store()
-    _, why = s.create("  ")
-    assert why == "the name is empty"
-    _, why = s.create("x" * 33)
-    assert why is not None and "32" in why
-    cid, _ = s.create("FTMO 100k")
-    assert cid is not None
-    _, why = s.create("ftmo 100K")  # case-insensitive clash
-    assert why is not None and "already exists" in why
-    assert s.rename(cid, "FTMO 200k") is None
-    assert s.current().containers[cid].name == "FTMO 200k"
-    other, _ = s.create("Second")
-    assert other is not None
-    assert s.rename(other, "ftmo 200K") is not None
-    assert s.rename(cid, "FTMO 200k") is None  # renaming to its own name is fine
+    s.save(STAGE1, Facts(is_prop=True, company="Maven", phase=3, fee_paid=240.0))
+    kept = Facts(is_prop=False, company="Maven", phase=3, fee_paid=240.0)
+    assert s.save(STAGE1, kept) is None
+    got = s.current().of(STAGE1)
+    assert not got.is_prop
+    assert got.worth_keeping()
+    assert (got.company, got.phase, got.fee_paid) == ("Maven", 3, 240.0)
+    assert s.forget(STAGE1) is None
+    assert not s.current().of(STAGE1).worth_keeping()
 
 
 def test_two_windows_fold_into_each_other() -> None:
     a, b = store(), store()
-    cid, _ = a.create("Shared")
-    assert cid is not None
-    assert cid in b.current().containers  # b re-reads on the store's stamp
-    b.link(cid, STAGE1)
-    assert a.current().containers[cid].current == STAGE1
+    a.save(STAGE1, Facts(is_prop=True, company="Shared"))
+    assert b.current().of(STAGE1).company == "Shared"  # b re-reads on the store's stamp
+    b.save(STAGE1, Facts(is_prop=True, company="Shared", phase=2))
+    assert a.current().of(STAGE1).phase == 2
 
 
-def test_bad_rows_read_as_empty() -> None:
+def test_bad_rows_read_forgivingly() -> None:
     db = shared_db.get()
-    with db.change(shared_db.PROPS):
-        db.put("prop_containers", "good1234", {"name": "Kept", "stages": [STAGE1, "", 7, STAGE1]})
-        db.put("prop_containers", "bad", {"name": "", "stages": []})
-        db.put("prop_containers", "worse", "not a dict")
+    with db.change(shared_db.PROP_FACTS):
+        db.put("prop_facts", STAGE1, {"is_prop": True, "fee_paid": "lots", "phase": True})
+        db.put("prop_facts", STAGE2, "not a dict")
     doc = store().current()
-    assert list(doc.containers) == ["good1234"]
-    assert doc.containers["good1234"].stages == (STAGE1,)  # blanks and repeats dropped
+    got = doc.of(STAGE1)
+    assert got.is_prop, "the row is kept"
+    assert (got.fee_paid, got.phase) == (None, None), "the junk details drop alone"
+    assert STAGE2 not in doc.facts
 
 
-def test_details_save_read_back_and_clear() -> None:
+def test_companies_one_spelling_each() -> None:
+    """The Company field's dropdown: every company entered anywhere, first spelling
+    per casefold, kept details included -- a toggled-off account still remembers."""
     s = store()
-    cid, _ = s.create("FTMO 200k")
-    assert cid is not None
-    assert s.set_details(cid, 540.0, 4, "2026-12-31") is None
-    c = s.current().containers[cid]
-    assert (c.fee_paid, c.min_days, c.deadline) == (540.0, 4, "2026-12-31")
-    assert s.set_details(cid, None, None, None) is None
-    c = s.current().containers[cid]
-    assert (c.fee_paid, c.min_days, c.deadline) == (None, None, None)
-    assert s.set_details("nope", 1.0, None, None) == "that prop account is gone"
+    s.save(STAGE1, Facts(is_prop=True, company="FTMO"))
+    s.save(STAGE2, Facts(is_prop=False, company="Maven"))  # kept details count
+    s.save(LOOSE, Facts(is_prop=True, company="ftmo"))  # the first spelling wins
+    assert s.current().companies() == ["FTMO", "Maven"]
 
 
-def test_details_survive_rename_link_and_unlink() -> None:
+def test_effective_phase_defaults_to_one() -> None:
+    assert Facts(is_prop=True).effective_phase == 1
+    assert Facts(is_prop=True, phase=4).effective_phase == 4
+
+
+def test_lineage_walks_continues_and_survives_cycles() -> None:
     s = store()
-    cid, _ = s.create("Maven 50k")
-    assert cid is not None
-    assert s.set_details(cid, 240.0, 3, "2027-01-15") is None
-    s.link(cid, STAGE1)
-    s.link(cid, STAGE2)
-    s.rename(cid, "Maven 50k live")
-    s.unlink(cid, STAGE1)
-    c = s.current().containers[cid]
-    assert c.stages == (STAGE2,)
-    assert (c.fee_paid, c.min_days, c.deadline) == (240.0, 3, "2027-01-15")
+    s.save("c@x", Facts(is_prop=True, continues="b@x"))
+    s.save("b@x", Facts(is_prop=True, continues="a@x"))
+    doc = s.current()
+    assert doc.lineage("c@x") == ["b@x", "a@x"]
+    assert doc.continued() == {"b@x", "a@x"}
+    # A cycle written by hand (or a broken version) never hangs the walk.
+    s.save("d@x", Facts(is_prop=True, continues="e@x"))
+    s.save("e@x", Facts(is_prop=True, continues="d@x"))
+    doc = s.current()
+    assert doc.lineage("d@x") == ["e@x"]
 
 
-def test_malformed_details_drop_alone() -> None:
+# --- the one-time container fold ----------------------------------------------------------------
+
+
+def seeded_db() -> shared_db.SharedDb:
+    """A database still holding a two-stage container and the rules its chain kept."""
     db = shared_db.get()
-    with db.change(shared_db.PROPS):
+    with db.change(shared_db.PROPS, shared_db.GUARDS):
         db.put(
             "prop_containers",
             "cafe0001",
-            {
-                "name": "Junk details",
-                "stages": [STAGE1],
-                "fee_paid": "lots",
-                "min_days": True,
-                "deadline": "soon",
-            },
+            {"name": "FTMO 100k", "stages": [STAGE1, STAGE2], "fee_paid": 540.0, "phase": 3},
         )
-    c = store().current().containers["cafe0001"]
-    assert c.stages == (STAGE1,), "the chain itself is kept"
-    assert (c.fee_paid, c.min_days, c.deadline) == (None, None, None)
+        db.put(
+            "guard_accounts",
+            PROP_PREFIX + "cafe0001",
+            {"initial_balance": 100000.0, "rules": [{"type": "daily_trades"}]},
+        )
+        db.put("guard_accounts", STAGE2, {"initial_balance": 1.0, "rules": []})
+    return db
 
 
-def test_check_name_is_the_one_rulebook() -> None:
-    s = store()
-    cid, _ = s.create("Taken")
-    assert cid is not None
-    doc = s.current()
-    assert check_name("Fresh", doc) is None
-    assert check_name("taken", doc) is not None
-    assert check_name("taken", doc, but=cid) is None
+def test_fold_carries_the_chain_over() -> None:
+    db = seeded_db()
+    fold_containers(db)
+    doc = store().current()
+    old = doc.of(STAGE1)
+    assert old.is_prop and old.company == "FTMO 100k"
+    assert old.phase == 1, "an earlier stage keeps its chain position"
+    assert old.fee_paid is None, "the fee belongs to the current stage"
+    assert old.continues is None
+    cur = doc.of(STAGE2)
+    assert cur.is_prop and cur.company == "FTMO 100k"
+    assert (cur.phase, cur.fee_paid) == (3, 540.0), "the entered details ride the current stage"
+    assert cur.continues == STAGE1, "the chain becomes the lineage"
+    # The chain's rules land on the current stage's own key, replacing its dormant entry.
+    rules = db.load("guard_accounts")
+    assert rules[STAGE2] == rules[PROP_PREFIX + "cafe0001"]
+    # The container row stays for older app versions.
+    assert "cafe0001" in db.load("prop_containers")
 
 
-# --- rules resolving through the chain ----------------------------------------------------------
+def test_fold_runs_once() -> None:
+    db = seeded_db()
+    fold_containers(db)
+    with db.change(shared_db.PROP_FACTS):
+        db.drop("prop_facts", STAGE1)
+    fold_containers(db)  # the marker holds: nothing is re-written
+    assert STAGE1 not in store().current().facts
 
 
-def snap() -> Snapshot:
-    return Snapshot(
-        terminal_id="T",
-        state=WorkerState.CONNECTED,
-        balance=100_000.0,
-        equity=100_000.0,
-        currency="USD",
-    )
-
-
-def chained_book(tmp: Path) -> tuple[GuardBook, str]:
-    """A container holding both stages, with one daily-trades rule kept under the
-    container's identity and a cap of one trade a day."""
-    s = store()
-    cid, _ = s.create("FTMO 100k")
-    assert cid is not None
-    s.link(cid, STAGE1)
-    s.link(cid, STAGE2)
-    rule = GuardRule(type="daily_trades", params={"limit": 1, "pendings": "counts"})
-    doc = GuardsDoc(
-        accounts={PROP_PREFIX + cid: AccountGuards(initial_balance=100_000.0, rules=(rule,))}
-    )
-    return GuardBook(doc, SharedDb(tmp / "state.db"), props=s), rule.id
-
-
-def test_every_stage_reads_the_containers_rules(tmp_path: Path) -> None:
-    book, rule_id = chained_book(tmp_path)
-    for key in (STAGE1, STAGE2):
-        report = book.report(key, snap(), now=1000.0)
-        assert [r.rule_id for r in report.rules] == [rule_id]
-        assert report.initial_balance == 100_000.0
-        assert book.title(key, rule_id) == "Max trades a day"
-    # An account outside the chain reads nothing.
-    assert book.report(LOOSE, snap(), now=1000.0).rules == ()
-
-
-def test_guard_state_stays_each_stages_own(tmp_path: Path) -> None:
-    """Stage 1 at its cap holds stage 1 alone: the rules are the chain's, the counts are
-    not -- a closed stage's day cannot hold back the login that replaced it."""
-    book, _ = chained_book(tmp_path)
-    book.record_open(STAGE1, pending=False, now=1000.0)
-    assert book.verdict(STAGE1, snap(), now=1000.0).held_back
-    assert not book.verdict(STAGE2, snap(), now=1000.0).held_back
-
-
-def test_without_a_store_nothing_resolves(tmp_path: Path) -> None:
-    doc = GuardsDoc(accounts={STAGE1: AccountGuards(rules=(GuardRule(type="daily_trades"),))})
-    book = GuardBook(doc, SharedDb(tmp_path / "state.db"))
-    assert len(book.report(STAGE1, snap(), now=1000.0).rules) == 1
+def test_fold_of_nothing_is_quiet() -> None:
+    db = shared_db.get()
+    fold_containers(db)
+    assert store().current().facts == {}
+    assert db.load("guard_accounts") == {}
