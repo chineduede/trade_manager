@@ -18,6 +18,23 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.2",
+        "2026-12-01",
+        (
+            "The slave counts stopped flattering. “Feeds 10 slaves” and the status"
+            " bar's “Copying to 10 slaves” counted every assigned slave, resting or"
+            " down; they now say who would actually take a trade — “feeds 4 of 10"
+            " slaves” — counting only slaves that are connected and in no resting"
+            " bin, not paused, not held.",
+            "The Direct trading card earns its space. It now carries the fleet's one"
+            " readout — combined equity and floating across the connected slaves, and"
+            " the worst margin in use — plus the rotation's headline: which bin is"
+            " live, how many accounts rest, and when the wheel turns. And the card no"
+            " longer stretches to match the slave grid beside it: it sizes to what it"
+            " says.",
+        ),
+    ),
+    (
         "0.2.1",
         "2026-11-30",
         (

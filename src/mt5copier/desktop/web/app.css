@@ -396,7 +396,9 @@ td .row-btn.more { padding: 0 12px; font-weight: 700; letter-spacing: 1px; }
 .red { color: var(--red); }
 .blue { color: var(--blue); }
 
-#zones-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: stretch; }
+/* flex-start, not stretch: the master zone sizes to its card instead of growing a
+   blank foot to match however many rows of slaves sit beside it (user call 2026-12-01). */
+#zones-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
 #zone-master { flex: 1 1 300px; max-width: 400px; min-width: 0; }
 #zone-slaves { flex: 2 1 480px; min-width: 0; }
 .zone {
@@ -420,9 +422,7 @@ td .row-btn.more { padding: 0 12px; font-weight: 700; letter-spacing: 1px; }
 body.dragging-terminals .zone-cue { display: inline-block; }
 .zone.drop-hot { border-color: var(--blue); background: rgba(126, 166, 224, 0.10); }
 /* A grid, not a wrap: every card the same width from the track, and the same height
-   from the 1fr rows, so a zone reads as one even set rather than a ragged shelf.
-   flex: 1 lets the grid fill its zone — the zones row stretches both zones to one
-   height, so the master card bottom-aligns with the slave cards beside it. */
+   from the 1fr rows, so a zone reads as one even set rather than a ragged shelf. */
 .zone-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
