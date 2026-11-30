@@ -736,7 +736,10 @@
                 <div id="ah-facts-form" hidden>
                   <div class="field">
                     <label for="ah-company" class="flabel">Company</label>
-                    <input id="ah-company" maxlength="32" autocomplete="off" spellcheck="false">
+                    <div class="ah-dd-wrap">
+                      <input id="ah-company" maxlength="32" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ah-company-drop">
+                      <div id="ah-company-drop" role="listbox" aria-label="Companies already entered" hidden></div>
+                    </div>
                     <span class="field-note muted">Bins never carry two accounts of one firm. Entered beats guessed — left blank, the server name is parsed instead.</span>
                   </div>
                   <div class="field">

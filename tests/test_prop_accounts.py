@@ -86,6 +86,16 @@ def test_bad_rows_read_forgivingly() -> None:
     assert STAGE2 not in doc.facts
 
 
+def test_companies_one_spelling_each() -> None:
+    """The Company field's dropdown: every company entered anywhere, first spelling
+    per casefold, kept details included -- a toggled-off account still remembers."""
+    s = store()
+    s.save(STAGE1, Facts(is_prop=True, company="FTMO"))
+    s.save(STAGE2, Facts(is_prop=False, company="Maven"))  # kept details count
+    s.save(LOOSE, Facts(is_prop=True, company="ftmo"))  # the first spelling wins
+    assert s.current().companies() == ["FTMO", "Maven"]
+
+
 def test_effective_phase_defaults_to_one() -> None:
     assert Facts(is_prop=True).effective_phase == 1
     assert Facts(is_prop=True, phase=4).effective_phase == 4

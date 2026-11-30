@@ -5409,6 +5409,74 @@ function renderHubFacts(live, readOnly) {
   $('ah-facts-save').disabled = readOnly;
 }
 
+// --- the company suggestions ---------------------------------------------------------
+// Companies already entered anywhere on the machine, offered under the field as the
+// person types — the symbol search's dropdown, filtered client-side from the hub
+// state — so the same firm never ends up two spellings apart. Free text stays free.
+var CD = { sel: -1, items: [] };
+
+function companySuggest() {
+  var live = AH.live;
+  var input = $('ah-company');
+  if (!live || !live.prop || input.disabled) { companyDropHide(); return; }
+  var typed = input.value.trim().toLowerCase();
+  var names = (live.prop.companies || []).filter(function (c) {
+    var low = c.toLowerCase();
+    return low !== typed && (!typed || low.indexOf(typed) >= 0);
+  });
+  names.sort(function (a, b) {
+    // Prefix matches first, the symbol search's order.
+    var ap = a.toLowerCase().indexOf(typed) === 0 ? 0 : 1;
+    var bp = b.toLowerCase().indexOf(typed) === 0 ? 0 : 1;
+    return ap - bp || a.toLowerCase().localeCompare(b.toLowerCase());
+  });
+  CD.sel = -1;
+  CD.items = names;
+  var drop = $('ah-company-drop');
+  drop.textContent = '';
+  if (!names.length) { companyDropHide(); return; }
+  names.forEach(function (name) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'option');
+    b.textContent = name;
+    b.addEventListener('click', function () { companyPick(name); });
+    drop.appendChild(b);
+  });
+  drop.hidden = false;
+  $('ah-company').setAttribute('aria-expanded', 'true');
+}
+
+function companyDropHide() {
+  CD.sel = -1;
+  CD.items = [];
+  $('ah-company-drop').hidden = true;
+  $('ah-company').setAttribute('aria-expanded', 'false');
+}
+
+function companyPick(name) {
+  $('ah-company').value = name;
+  AHF.companyDirty = true;
+  companyDropHide();
+}
+
+function companyDropKey(ev) {
+  if ($('ah-company-drop').hidden) return;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    var step = ev.key === 'ArrowDown' ? 1 : -1;
+    CD.sel = (CD.sel + step + CD.items.length) % CD.items.length;
+    var kids = $('ah-company-drop').children;
+    for (var i = 0; i < kids.length; i++) kids[i].classList.toggle('sel', i === CD.sel);
+    if (kids[CD.sel]) kids[CD.sel].scrollIntoView({ block: 'nearest' });
+  } else if (ev.key === 'Enter' && CD.sel >= 0) {
+    ev.preventDefault();
+    companyPick(CD.items[CD.sel]);
+  } else if (ev.key === 'Escape') {
+    companyDropHide();
+  }
+}
+
 function hubContPick() {
   var live = AH.live;
   if (!live || !live.key) return;
@@ -6934,7 +7002,16 @@ function wire() {
     renderAccountHub();
   });
   $('ah-forget').addEventListener('click', hubForgetFlow);
-  $('ah-company').addEventListener('input', function () { AHF.companyDirty = true; });
+  $('ah-company').addEventListener('input', function () {
+    AHF.companyDirty = true;
+    companySuggest();
+  });
+  $('ah-company').addEventListener('focus', companySuggest);
+  $('ah-company').addEventListener('blur', function () {
+    // Late enough that a click on a suggestion lands first — the symbol field's way.
+    setTimeout(companyDropHide, 150);
+  });
+  $('ah-company').addEventListener('keydown', companyDropKey);
   $('ah-fee').addEventListener('input', function () { AHF.feeDirty = true; });
   $('ah-g-all').addEventListener('change', function () {
     aact(api().guard_toggle_all(D.tid));

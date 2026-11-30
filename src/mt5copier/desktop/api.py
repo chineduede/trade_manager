@@ -2172,6 +2172,7 @@ class DesktopApi:
                 "continues": cont,
                 "kept": not facts.is_prop and facts.worth_keeping(),
                 "choices": choices,
+                "companies": prop_doc.companies(),
             },
             "rotation": {
                 "bin": bin_row,

@@ -108,6 +108,17 @@ class FactsDoc:
         roll-up folds into their successor's trail instead of giving rows."""
         return {f.continues for f in self.facts.values() if f.is_prop and f.continues}
 
+    def companies(self) -> list[str]:
+        """Every company entered anywhere, one spelling each (the first seen wins per
+        casefold), sorted -- what the Company field offers to pick from, so the same
+        firm is never two spellings apart. Kept details count: a toggled-off account
+        still remembers where it was."""
+        seen: dict[str, str] = {}
+        for f in self.facts.values():
+            if f.company:
+                seen.setdefault(f.company.casefold(), f.company)
+        return sorted(seen.values(), key=str.casefold)
+
 
 EMPTY = FactsDoc(facts={})
 

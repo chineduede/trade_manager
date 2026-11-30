@@ -1268,20 +1268,25 @@ ul.notes-lines {
 }
 #flatten-btn:hover { background: rgba(229, 100, 90, 0.12); }
 
-/* The symbol search dropdown: the feed broker's catalog under the ticket's symbol field. */
-#symbol-drop {
+/* The symbol search dropdown: the feed broker's catalog under the ticket's symbol field.
+   The Account tab's company field wears the same dropdown for companies already entered. */
+#symbol-drop, #ah-company-drop {
   position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30;
   max-height: 242px; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   display: flex; flex-direction: column; padding: 4px;
 }
-#symbol-drop button {
+#symbol-drop button, #ah-company-drop button {
   text-align: left; padding: 9px 12px; border: 0; border-radius: 6px;
   background: transparent; color: var(--fg);
   font-family: var(--mono); font-size: 13.5px;
 }
-#symbol-drop button:hover, #symbol-drop button.sel { background: var(--panel-raise); }
+#symbol-drop button:hover, #symbol-drop button.sel,
+#ah-company-drop button:hover, #ah-company-drop button.sel { background: var(--panel-raise); }
+#ah-company-drop button { font-family: 'Inter', system-ui, sans-serif; font-size: 14px; }
+.ah-dd-wrap { position: relative; display: flex; }
+.ah-dd-wrap input { min-width: 0; }
 
 /* --- help page --------------------------------------------------------------------------- */
 #page-help { max-width: 920px; }
