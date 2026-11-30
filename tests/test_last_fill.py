@@ -44,3 +44,34 @@ def test_junk_rows_read_as_no_clock(tmp_path: Path) -> None:
         db.put("guard_state", "1@a", {"last_fill": {"ts": "yesterday"}})
         db.put("guard_state", "2@b", {"last_fill": "noon"})
     assert last_fills(db) == {}
+
+
+def test_history_only_moves_the_clock_forward(tmp_path: Path) -> None:
+    """The terminal's own history is the authority on activity, but only with
+    evidence: a newer opening fill advances the clock, an older or absent one
+    leaves it exactly where it stood."""
+    b = book_with(tmp=tmp_path)
+    b.note_history(KEY, NOW - 86400, now=NOW)
+    assert last_fills(b._db) == {KEY: NOW - 86400}, "history seeds an unknown clock"
+    b.note_history(KEY, NOW - 7 * 86400, now=NOW)
+    assert last_fills(b._db) == {KEY: NOW - 86400}, "older evidence moves nothing"
+    b.note_history(KEY, None, now=NOW)
+    assert last_fills(b._db) == {KEY: NOW - 86400}, "thirty quiet days is not evidence"
+    b.note_history(KEY, NOW, now=NOW)
+    assert last_fills(b._db) == {KEY: NOW}
+
+
+def test_a_history_check_is_due_daily(tmp_path: Path) -> None:
+    b = book_with(tmp=tmp_path)
+    assert b.history_due(KEY, now=NOW), "never checked is due"
+    b.note_history(KEY, None, now=NOW)
+    assert not b.history_due(KEY, now=NOW + 3600)
+    assert b.history_due(KEY, now=NOW + 24 * 3600)
+
+
+def test_a_fill_never_rolls_back_a_history_reading(tmp_path: Path) -> None:
+    b = book_with(tmp=tmp_path)
+    b.note_history(KEY, NOW - 60, now=NOW)
+    b.record_fill(KEY, now=NOW)
+    assert last_fills(b._db) == {KEY: NOW}
+    assert not b.history_due(KEY, now=NOW + 3600), "the fill keeps the check stamp"

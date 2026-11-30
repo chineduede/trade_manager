@@ -1,33 +1,36 @@
-"""Prop account containers: stage chains that carry guard rules from login to login.
+"""Per-account prop facts: the designation and the details the binner reads.
 
-A prop firm closes the phase-1 account when it is passed and issues a fresh login for phase
-2, and again for the funded account -- and every guard rule and initial balance kept under
-``login@server`` dies with the old login. A **container** is a named entity that raw
-accounts link into, as an ordered chain of stages, newest = current; old stages are kept,
-never forgotten, so a cross-stage timeline stays possible later.
+A prop account is **declared, never inferred** -- live/demo says nothing, because demo
+evaluations are props too. The declaration and everything hanging off it are plain facts
+on the account itself, keyed by raw ``login@server`` in shared.db, machine-wide like the
+account names beside them:
 
-The feature is an aliasing layer, not a copy. Rules for a linked account are read and
-written under the container's identity -- the key ``prop:<id>`` in the guards store -- so a
-new stage is held to *the same rules object* as the old one, not a snapshot of it. What
-resolves through the container is deliberately only what :class:`~mt5copier.guards.model.
-AccountGuards` holds: the rules and the initial balance. **Guard state never resolves**:
-latches, day-start equity and trade counts stay keyed by the raw account, so a phase-1
-breach cannot hold back a funded account that never breached. Unlinked accounts are
-untouched -- ``rules_key`` returns the raw key unchanged -- and the standing default
-stands: a terminal logged into a new challenge starts with no guards; linking into a
-container is the explicit opt-in to inherit.
+- ``is_prop`` -- the designation, a switch;
+- ``company`` -- the firm, free text; entered beats guessed, so the binner's firm
+  anti-affinity reads this and only falls back to parsing the server name when blank;
+- ``phase`` -- 1-3, or 4 = funded; entered, never guessed from live/demo or history;
+- ``fee_paid`` -- what the challenge cost, the sunk value the binner weighs;
+- ``continues`` -- optionally, the raw key of the login this one carries on from. Pure
+  lineage: the Prop page shows the trail, and marking an account with a predecessor is
+  when its guard rules and initial balance are **copied once** (the api's business, not
+  this store's), then diverge freely.
 
-Shared by every profile and instance, like the guards the containers alias: a table of
-:mod:`mt5copier.shared_db`, a row per container. Writes re-read the rows inside one
-``change``, and readers re-read on the store's stamp, the way the account names poll.
+This replaced the container chains (an aliasing layer where linked stages read rules
+under one ``prop:<id>`` identity). Guard rules now live under the raw account key,
+always -- inheritance happens by copying at mark-time, exactly like the guards page's
+own Copy from, so there is no second identity to understand and nothing resolves.
+:func:`fold_containers` carries old chains over once; the container rows stay in place
+for older app versions and are never written again.
+
+Switching the designation off **keeps the stored facts** -- flipping a switch must not
+destroy data; the binner simply ignores them -- and only the explicit
+:meth:`FactsStore.forget` clears them.
 """
 
 from __future__ import annotations
 
 import sqlite3
-import uuid
-from dataclasses import dataclass, replace
-from datetime import date
+from dataclasses import dataclass
 
 from . import shared_db
 from .logging_setup import get_logger
@@ -36,262 +39,268 @@ from .shared_db import SharedDb
 log = get_logger(__name__)
 
 PROP_PREFIX = "prop:"
-"""How a container's identity reads as a guards key. A raw account key is always
-``login@server`` -- digits first -- so the two can never collide."""
+"""How a retired container's identity read as a guards key -- only the one-time fold
+still knows it, to find the rules a chain kept."""
 
-NAME_MAX = 32
-"""As long as an account's friendly name may be, for the same reason: it is shown in the
-same narrow places."""
+COMPANY_MAX = 32
+"""As long as the company may be: it shows in the same narrow places account names do."""
+
+PHASE_FUNDED = 4
+"""The phase value that means funded: the enum runs phase 1, 2, 3, then funded."""
+
+_FOLDED = "prop_facts_folded"
+"""The ``meta`` marker whose presence says the one-time container fold has run."""
 
 
 @dataclass(frozen=True, slots=True)
-class Container:
-    name: str
-    stages: tuple[str, ...]
-    """Raw account keys (``login@server``) in the order they were linked; the last one is
-    the current stage, every earlier one a closed stage kept for the record."""
+class Facts:
+    """One account's prop facts, exactly as entered."""
+
+    is_prop: bool = False
+    company: str = ""
+    phase: int | None = None
     fee_paid: float | None = None
-    """What the challenge cost, once per container -- the sunk value bin rotation weighs
-    an account by. The firm hands later stages out for passing, so the fee never moves
-    with the chain."""
-    min_days: int | None = None
-    """The firm's minimum trading days for the current stage, when tracked here -- what
-    rotation scheduling checks against, nothing enforces."""
-    deadline: str | None = None
-    """The current stage's deadline as ``YYYY-MM-DD``, when the firm sets one."""
+    continues: str | None = None
+    """The raw key of the login this one carries on from, or None."""
 
     @property
-    def current(self) -> str | None:
-        return self.stages[-1] if self.stages else None
+    def effective_phase(self) -> int:
+        """What binning and display read: the entered phase, else phase 1."""
+        return self.phase if self.phase is not None else 1
+
+    def worth_keeping(self) -> bool:
+        """Whether anything beyond the switch itself is stored: what "Forget these
+        details" would actually lose, and what toggling off silently keeps."""
+        return bool(
+            self.is_prop
+            or self.company
+            or self.phase is not None
+            or self.fee_paid is not None
+            or self.continues
+        )
 
 
 @dataclass(frozen=True, slots=True)
-class PropDoc:
-    """One reading of the containers, immutable, safe to hand across threads."""
+class FactsDoc:
+    """One reading of every account's facts, immutable, safe to hand across threads."""
 
-    containers: dict[str, Container]
+    facts: dict[str, Facts]
 
-    def rules_key(self, key: str | None) -> str | None:
-        """The identity this account's guard rules live under: its container's, when it is
-        linked into one, else the raw key unchanged. The one resolution the whole feature
-        hangs on -- everything that reads or writes :class:`AccountGuards` goes through it,
-        and nothing that holds guard *state* does."""
+    def of(self, key: str | None) -> Facts:
         if key is None:
-            return None
-        found = self.container_of(key)
-        if found is None:
-            return key
-        cid, _ = found
-        return PROP_PREFIX + cid
+            return Facts()
+        return self.facts.get(key, Facts())
 
-    def container_of(self, key: str) -> tuple[str, Container] | None:
-        for cid, c in self.containers.items():
-            if key in c.stages:
-                return cid, c
+    def lineage(self, key: str) -> list[str]:
+        """The predecessors behind ``key``, nearest first, cycle-safe: what the Prop
+        page's arrow trail shows."""
+        out: list[str] = []
+        seen = {key}
+        at = self.facts.get(key)
+        while at is not None and at.continues and at.continues not in seen:
+            out.append(at.continues)
+            seen.add(at.continues)
+            at = self.facts.get(at.continues)
+        return out
+
+    def continued(self) -> set[str]:
+        """Every key some prop account carries on from: the closed stages, which the
+        roll-up folds into their successor's trail instead of giving rows."""
+        return {f.continues for f in self.facts.values() if f.is_prop and f.continues}
+
+    def companies(self) -> list[str]:
+        """Every company entered anywhere, one spelling each (the first seen wins per
+        casefold), sorted -- what the Company field offers to pick from, so the same
+        firm is never two spellings apart. Kept details count: a toggled-off account
+        still remembers where it was."""
+        seen: dict[str, str] = {}
+        for f in self.facts.values():
+            if f.company:
+                seen.setdefault(f.company.casefold(), f.company)
+        return sorted(seen.values(), key=str.casefold)
+
+
+EMPTY = FactsDoc(facts={})
+
+
+def _parse_one(entry: object) -> Facts | None:
+    """One row read forgivingly: a malformed detail is dropped alone, never the row --
+    another version of the app may have written it."""
+    if not isinstance(entry, dict):
         return None
+    company = entry.get("company")
+    phase = entry.get("phase")
+    fee = entry.get("fee_paid")
+    cont = entry.get("continues")
+    return Facts(
+        is_prop=bool(entry.get("is_prop")),
+        company=company.strip()[:COMPANY_MAX] if isinstance(company, str) else "",
+        phase=phase
+        if isinstance(phase, int) and not isinstance(phase, bool) and 1 <= phase <= PHASE_FUNDED
+        else None,
+        fee_paid=float(fee)
+        if isinstance(fee, int | float) and not isinstance(fee, bool) and fee >= 0
+        else None,
+        continues=cont.strip() if isinstance(cont, str) and cont.strip() else None,
+    )
 
 
-EMPTY = PropDoc(containers={})
-
-
-def _parse(raw: object) -> PropDoc:
-    """Forgiving, like every shared store: a malformed entry is dropped, never fatal --
-    another version of the app may have written it, and starting is worth more than it."""
-    if not isinstance(raw, dict):
-        return EMPTY
-    got = raw.get("containers")
-    if not isinstance(got, dict):
-        return EMPTY
-    containers: dict[str, Container] = {}
-    for cid, entry in got.items():
-        if not isinstance(cid, str) or not isinstance(entry, dict):
+def _parse(rows: dict[str, object]) -> FactsDoc:
+    facts: dict[str, Facts] = {}
+    for key, entry in rows.items():
+        if not isinstance(key, str) or not key.strip():
             continue
-        name = entry.get("name")
-        stages = entry.get("stages")
-        if not isinstance(name, str) or not name.strip() or not isinstance(stages, list):
-            continue
-        kept = tuple(dict.fromkeys(s.strip() for s in stages if isinstance(s, str) and s.strip()))
-        # The details are each taken or dropped alone: a malformed fee from another
-        # version never costs the chain itself.
-        fee = entry.get("fee_paid")
-        days = entry.get("min_days")
-        when = entry.get("deadline")
-        containers[cid] = Container(
-            name=name.strip(),
-            stages=kept,
-            fee_paid=float(fee)
-            if isinstance(fee, int | float) and not isinstance(fee, bool) and fee >= 0
-            else None,
-            min_days=days
-            if isinstance(days, int) and not isinstance(days, bool) and days >= 0
-            else None,
-            deadline=when if isinstance(when, str) and _valid_date(when) else None,
-        )
-    return PropDoc(containers=containers)
+        got = _parse_one(entry)
+        if got is not None:
+            facts[key.strip()] = got
+    return FactsDoc(facts=facts)
 
 
-def _valid_date(text: str) -> bool:
-    try:
-        date.fromisoformat(text)
-    except ValueError:
-        return False
-    return True
+def _row(f: Facts) -> dict[str, object]:
+    row: dict[str, object] = {"is_prop": f.is_prop}
+    if f.company:
+        row["company"] = f.company
+    if f.phase is not None:
+        row["phase"] = f.phase
+    if f.fee_paid is not None:
+        row["fee_paid"] = f.fee_paid
+    if f.continues:
+        row["continues"] = f.continues
+    return row
 
 
-def check_name(name: str, doc: PropDoc, but: str | None = None) -> str | None:
-    """Why this container name cannot be used, or None. Mirrors the account-name rules:
-    short enough for the narrow places it shows in, and no two containers reading alike --
-    two chains both called "FTMO 100k" could not be told apart anywhere."""
-    name = name.strip()
-    if not name:
-        return "the name is empty"
-    if len(name) > NAME_MAX:
-        return f"keep the name to {NAME_MAX} characters"
-    for cid, c in doc.containers.items():
-        if cid != but and c.name.casefold() == name.casefold():
-            return f"a prop account called {c.name!r} already exists"
+def check(key: str, f: Facts) -> str | None:
+    """Why these facts cannot be saved, or None."""
+    if not key.strip():
+        return "that is not an account"
+    if len(f.company) > COMPANY_MAX:
+        return f"keep the company to {COMPANY_MAX} characters"
+    if f.phase is not None and not (1 <= f.phase <= PHASE_FUNDED):
+        return "the phase is 1 to 3, or 4 for funded"
+    if f.fee_paid is not None and f.fee_paid < 0:
+        return "the fee cannot be negative"
+    if f.continues == key:
+        return "an account cannot continue itself"
     return None
 
 
-class PropStore:
-    """The database-backed containers, re-read when another window saves them (told by
-    the store's stamp, the way the shared account names poll).
-
-    Every write re-reads the rows inside one ``change`` and applies one mutation to what
-    is really there, so two windows editing containers in the same instant fold into each
-    other rather than the second dropping the first. Methods return why the change was
-    refused, or None when it took.
-    """
+class FactsStore:
+    """The database-backed facts, re-read when another window saves them (told by the
+    store's stamp, the way the shared account names poll). Construction runs the
+    one-time container fold, so the first window of this version carries old chains
+    over before anything reads."""
 
     def __init__(self, db: SharedDb | None = None) -> None:
         self._db = db if db is not None else shared_db.get()
         self._stamp: int | None = None
-        self._cached: PropDoc = EMPTY
-
-    def _read(self) -> PropDoc:
-        return _parse({"containers": self._db.load("prop_containers")})
-
-    def current(self) -> PropDoc:
+        self._cached: FactsDoc = EMPTY
         try:
-            stamp = self._db.stamp(shared_db.PROPS)
+            fold_containers(self._db)
+        except sqlite3.Error:
+            log.exception("could not fold the prop containers into per-account facts")
+
+    def current(self) -> FactsDoc:
+        try:
+            stamp = self._db.stamp(shared_db.PROP_FACTS)
             if stamp == self._stamp:
                 return self._cached
-            doc = self._read()
+            doc = _parse(self._db.load("prop_facts"))
         except sqlite3.Error:
-            log.exception("could not read the prop accounts; keeping what is held")
+            log.exception("could not read the prop facts; keeping what is held")
             return self._cached
         self._stamp = stamp
         self._cached = doc
         return doc
 
-    @staticmethod
-    def _row(c: Container) -> dict[str, object]:
-        row: dict[str, object] = {"name": c.name, "stages": list(c.stages)}
-        if c.fee_paid is not None:
-            row["fee_paid"] = c.fee_paid
-        if c.min_days is not None:
-            row["min_days"] = c.min_days
-        if c.deadline is not None:
-            row["deadline"] = c.deadline
-        return row
-
-    def create(self, name: str) -> tuple[str | None, str | None]:
-        """A new, empty container: ``(id, None)``, or ``(None, why not)``."""
-        name = name.strip()
-        with self._db.change(shared_db.PROPS):
-            doc = self._read()
-            why = check_name(name, doc)
-            if why is not None:
-                return None, why
-            cid = uuid.uuid4().hex[:8]
-            self._db.put("prop_containers", cid, self._row(Container(name=name, stages=())))
-        self._stamp = None
-        log.info("prop account %r created (%s)", name, cid)
-        return cid, None
-
-    def rename(self, cid: str, name: str) -> str | None:
-        name = name.strip()
-        with self._db.change(shared_db.PROPS):
-            doc = self._read()
-            c = doc.containers.get(cid)
-            if c is None:
-                return "that prop account is gone"
-            why = check_name(name, doc, but=cid)
-            if why is not None:
-                return why
-            self._db.put("prop_containers", cid, self._row(replace(c, name=name)))
-        self._stamp = None
-        return None
-
-    def set_details(
-        self, cid: str, fee_paid: float | None, min_days: int | None, deadline: str | None
-    ) -> str | None:
-        """The container's own facts beside the chain: what the challenge cost, the firm's
-        minimum trading days, the stage's deadline. All optional; None clears a value."""
-        with self._db.change(shared_db.PROPS):
-            doc = self._read()
-            c = doc.containers.get(cid)
-            if c is None:
-                return "that prop account is gone"
-            self._db.put(
-                "prop_containers",
-                cid,
-                self._row(replace(c, fee_paid=fee_paid, min_days=min_days, deadline=deadline)),
-            )
-        self._stamp = None
-        return None
-
-    def delete(self, cid: str) -> str | None:
-        """Forget a container and its chain. The rules kept under its identity stay in
-        the guards store -- nothing in the app ever deletes a guards entry -- but with no
-        stage resolving to them they are dormant, exactly like an unlinked account's."""
-        with self._db.change(shared_db.PROPS):
-            doc = self._read()
-            c = doc.containers.get(cid)
-            if c is None:
-                return "that prop account is gone"
-            self._db.drop("prop_containers", cid)
-        self._stamp = None
-        log.info("prop account %r deleted; %d stage(s) released", c.name, len(c.stages))
-        return None
-
-    def link(self, cid: str, key: str) -> str | None:
-        """Make ``key`` the container's current stage. One account lives in one chain: a
-        key already linked anywhere -- this container's own closed stages included -- is
-        refused by name, so a slip cannot quietly fork an account's identity."""
+    def save(self, key: str, f: Facts) -> str | None:
+        """Set one account's facts whole. Returns why the save was refused, or None."""
         key = key.strip()
-        if not key or key.startswith(PROP_PREFIX):
-            return "that is not an account"
-        with self._db.change(shared_db.PROPS):
-            doc = self._read()
-            c = doc.containers.get(cid)
-            if c is None:
-                return "that prop account is gone"
-            held = doc.container_of(key)
-            if held is not None:
-                _, other = held
-                if other is c:
-                    stage = other.stages.index(key) + 1
-                    return f"already in this chain (stage {stage}); unlink it first to relink"
-                return f"already linked into {other.name!r}"
-            self._db.put("prop_containers", cid, self._row(replace(c, stages=(*c.stages, key))))
+        why = check(key, f)
+        if why is not None:
+            return why
+        with self._db.change(shared_db.PROP_FACTS):
+            self._db.put("prop_facts", key, _row(f))
         self._stamp = None
-        log.info("account %s linked into prop account %r as its current stage", key, c.name)
         return None
 
-    def unlink(self, cid: str, key: str) -> str | None:
-        """Take one account out of a chain. Its rules identity falls back to the raw key --
-        whatever the guards store still holds there -- and the container's chain closes up
-        around the gap."""
-        with self._db.change(shared_db.PROPS):
-            doc = self._read()
-            c = doc.containers.get(cid)
-            if c is None:
-                return "that prop account is gone"
-            if key not in c.stages:
-                return "that account is not in this chain"
-            kept = replace(c, stages=tuple(s for s in c.stages if s != key))
-            self._db.put("prop_containers", cid, self._row(kept))
+    def forget(self, key: str) -> str | None:
+        """Clear one account's stored facts entirely -- the explicit gesture; toggling
+        the designation off never does this."""
+        with self._db.change(shared_db.PROP_FACTS):
+            self._db.drop("prop_facts", key.strip())
         self._stamp = None
-        log.info("account %s unlinked from prop account %r", key, c.name)
         return None
+
+
+def fold_containers(db: SharedDb) -> None:
+    """Carry the retired container chains into per-account facts, once per database.
+
+    Each stage becomes a prop account: the company is the container's name, ``continues``
+    chains the stages exactly as they were linked, the current stage carries the entered
+    phase and fee, and an earlier stage keeps its chain position as its phase. The rules
+    a chain kept under ``prop:<id>`` are copied to the current stage's own key -- raw
+    rows, no models, the forgiving way every shared import reads -- replacing the stage's
+    dormant own entry, because the chain's rules are what governed it yesterday. The
+    container rows stay in place for older app versions; nothing current reads them.
+    """
+    if db.stamp(_FOLDED):
+        return
+    containers = db.load("prop_containers")
+    rules = db.load("guard_accounts") if containers else {}
+    facts_writes: dict[str, dict[str, object]] = {}
+    rules_writes: dict[str, object] = {}
+    for cid, entry in containers.items():
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        stages_raw = entry.get("stages")
+        if not isinstance(name, str) or not isinstance(stages_raw, list):
+            continue
+        stages = list(
+            dict.fromkeys(s.strip() for s in stages_raw if isinstance(s, str) and s.strip())
+        )
+        if not stages:
+            continue
+        fee = entry.get("fee_paid")
+        phase = entry.get("phase")
+        for i, key in enumerate(stages):
+            current = i == len(stages) - 1
+            f = Facts(
+                is_prop=True,
+                company=name.strip()[:COMPANY_MAX],
+                phase=(
+                    phase
+                    if current
+                    and isinstance(phase, int)
+                    and not isinstance(phase, bool)
+                    and 1 <= phase <= PHASE_FUNDED
+                    else min(PHASE_FUNDED, i + 1)
+                ),
+                fee_paid=float(fee)
+                if current
+                and isinstance(fee, int | float)
+                and not isinstance(fee, bool)
+                and fee >= 0
+                else None,
+                continues=stages[i - 1] if i else None,
+            )
+            facts_writes[key] = _row(f)
+        held = rules.get(PROP_PREFIX + cid)
+        if held is not None:
+            rules_writes[stages[-1]] = held
+    stores = [_FOLDED]
+    if facts_writes:
+        stores.append(shared_db.PROP_FACTS)
+    if rules_writes:
+        stores.append(shared_db.GUARDS)
+    with db.change(*stores):
+        for key, row in facts_writes.items():
+            db.put("prop_facts", key, row)
+        for key, value in rules_writes.items():
+            db.put("guard_accounts", key, value)
+    if facts_writes:
+        log.info(
+            "prop containers folded into per-account facts: %d account(s), %d rules copy(ies)",
+            len(facts_writes),
+            len(rules_writes),
+        )
