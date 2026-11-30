@@ -298,6 +298,80 @@ def propose(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """A from-nothing arrangement for the setup flow: one (posture, member keys) pair
+    per bin to create. Advice like everything here -- the caller creates real bins
+    from it, and nothing trades until a bin is activated."""
+
+    groups: tuple[tuple[str, tuple[str, ...]], ...]
+    notes: tuple[str, ...]
+
+
+def derive_k(n: int) -> int:
+    """K = min(4, ceil(n/4)): a weekly period keeps every idle gap under ~21 days at
+    K <= 4, and growth adds members, not bins."""
+    return min(4, max(1, ceil(n / 4)))
+
+
+def bootstrap(facts: dict[str, AccountFacts]) -> Layout:
+    """Bins from nothing: derive K from the fleet, give phase-2/funded accounts a
+    conservative bin of their own, and place everyone LPT-style (value descending into
+    the lightest feasible bin) under the same hard constraints the rebinner honors --
+    posture separation always, firm anti-affinity unless a firm outgrows the bins,
+    which is allowed and said out loud."""
+    notes: list[str] = []
+    cons = sorted((f for f in facts.values() if f.conservative), key=lambda f: -f.value)
+    norm = sorted((f for f in facts.values() if not f.conservative), key=lambda f: -f.value)
+    k = derive_k(len(facts))
+    if cons and norm and k < 2:
+        k = 2
+        notes.append(
+            "phase-2/funded accounts take a conservative bin of their own, "
+            "so two bins despite the small fleet"
+        )
+    # One conservative bin by doctrine (funded accounts ride together) -- unless the
+    # whole fleet is conservative, when every bin is.
+    if not cons:
+        shapes = [("normal", k)]
+    elif not norm:
+        shapes = [("conservative", k)]
+    else:
+        shapes = [("normal", k - 1), ("conservative", 1)]
+    bins: dict[str, Bin] = {}
+    for posture, count in shapes:
+        for i in range(count):
+            bid = f"{posture[0]}{i}"
+            bins[bid] = Bin(name=bid, members=(), posture=posture)
+    cap: dict[str, int] = {}
+    for conservative, group in ((False, norm), (True, cons)):
+        ids = [bid for bid, b in bins.items() if _postured(b) is conservative]
+        bound = ceil(len(group) / len(ids)) + 1 if ids and group else 1
+        for bid in ids:
+            cap[bid] = bound
+    assignment: dict[str, str] = {}
+    for f in [*cons, *norm]:
+        found = _lightest(f.key, bins, assignment, facts, cap)
+        if found is None:
+            found = _lightest(f.key, bins, assignment, facts, cap, allow_clash=True)
+            if found is not None and f.firm:
+                notes.append(
+                    f"{f.firm} has more accounts than bins can separate; "
+                    f"a shared bin is allowed and scored against"
+                )
+        if found is None:
+            # The caps leave room for everyone, so this is belt and braces: the
+            # least-loaded bin of its posture rather than a lost account.
+            ids = [bid for bid, b in bins.items() if _postured(b) is f.conservative]
+            found = min(ids, key=lambda bid: sum(1 for a in assignment.values() if a == bid))
+        assignment[f.key] = found
+    groups = tuple(
+        (b.posture, tuple(sorted(key for key, a in assignment.items() if a == bid)))
+        for bid, b in bins.items()
+    )
+    return Layout(groups=groups, notes=tuple(dict.fromkeys(notes)))
+
+
 def ordering(bins: dict[str, Bin], facts: dict[str, AccountFacts], active: str | None) -> list[str]:
     """Who trades next: the most idle bin first. A hot inactivity clock is fixed by
     reordering the rotation, never by rebinning. The live bin and empty bins sit out."""

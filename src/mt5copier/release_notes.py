@@ -69,6 +69,25 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " resting bin's terminals any time — to check a login mid-rest — until the"
             " next handover. The checkbox lives in the circuit-breaker dialog; off"
             " keeps every terminal always-on, exactly as before.",
+            "The rotation sets itself up from nothing. With no bins yet, Set up bins…"
+            " lists every account the copier knows, all ticked — untick any that should"
+            " keep trading on every signal — and lays the rest out by the binner's own"
+            " math: the bin count derived from the fleet, phase-2 and funded accounts"
+            " in a conservative bin of their own, same-firm accounts kept apart, values"
+            " balanced. Phase and challenge cost are read from the Prop accounts page,"
+            " so filling those in first makes the grouping accurate, and the result is"
+            " ordinary bins: rename, rearrange or delete anything, and nothing trades"
+            " until you activate one.",
+            "A terminal's page grew an Account tab: everything the account itself"
+            " carries, set in one place. Rename the account, designate it a prop — a new"
+            " chain, or the next stage of an existing one, which hands it the chain's"
+            " guard rules and initial balance on the spot — edit its guard rules in the"
+            " same table the Guards page shows, and flag it as joining the rotation, all"
+            " without leaving the page. The designation is yours, never guessed: live"
+            " and demo say nothing about prop-ness, because demo evaluations are props"
+            " too. The Guards, Prop accounts and Rotation pages stay as the across-"
+            "accounts views of the same facts, and the rotation flag is what Set up"
+            " bins… pre-picks.",
         ),
     ),
     (

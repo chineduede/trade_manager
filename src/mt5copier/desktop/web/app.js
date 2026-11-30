@@ -2872,6 +2872,17 @@ function gact(promise) {
   pageAct(promise, G, pollGuards);
 }
 
+function gx() {
+  // Which page is driving the guard flows right now: the Guards page's own state, or
+  // the terminal detail page's Account tab, acting on ITS terminal and refreshing ITS
+  // poll. Each flow captures this once at its top, so an open modal never changes
+  // horses mid-flight.
+  if (S.page === 'tdetail' && AH.live && AH.live.guards) {
+    return { tid: D.tid, live: AH.live.guards, act: aact };
+  }
+  return { tid: G.tid, live: G.live, act: gact };
+}
+
 function renderGuards() {
   var live = G.live;
   if (!live) return;
@@ -3217,7 +3228,7 @@ function confirmModal(title, said, go, danger, fn) {
 }
 
 function addRuleFlow() {
-  var live = G.live;
+  var live = gx().live;
   if (!live || !live.hasAccount) {
     toast("this terminal's account is not known yet: connect it once", 'bad');
     return;
@@ -3238,7 +3249,7 @@ function addRuleFlow() {
 }
 
 function templatesFlow() {
-  var live = G.live;
+  var live = gx().live;
   if (!live || !live.hasAccount) {
     toast("this terminal's account is not known yet: connect it once", 'bad');
     return;
@@ -3283,11 +3294,12 @@ function deleteTemplateFlow(t) {
     'The template and its ' + t.rules + ' saved rule' + (t.rules === 1 ? '' : 's')
       + ' are removed for every account and profile. Rules an account already took from it stay.',
     'Delete template', true,
-    function () { gact(api().guard_delete_template(t.name)); }
+    function () { gx().act(api().guard_delete_template(t.name)); }
   );
 }
 
 function saveTemplateFlow() {
+  var cx = gx();
   var body = document.createElement('div');
   var field = document.createElement('div');
   field.className = 'field';
@@ -3308,20 +3320,20 @@ function saveTemplateFlow() {
     onConfirm: function () {
       var name = input.value.trim();
       var have = null;
-      (G.live ? G.live.templates : []).forEach(function (t) {
+      (cx.live ? cx.live.templates : []).forEach(function (t) {
         if (t.name === name) have = t;
       });
       if (!have) {
-        gact(api().guard_save_template(G.tid, name));
+        cx.act(api().guard_save_template(cx.tid, name));
         return;
       }
       // The name is taken: replacing is allowed, but asked about, like replacing rules is.
       confirmModal(
         'Replace template ' + name + '?',
         'Its saved ' + have.rules + ' rule' + (have.rules === 1 ? '' : 's') + ' are replaced by '
-          + "this account's " + G.live.rules.length + ' as they stand.',
+          + "this account's " + cx.live.rules.length + ' as they stand.',
         'Replace template', true,
-        function () { gact(api().guard_save_template(G.tid, name)); }
+        function () { cx.act(api().guard_save_template(cx.tid, name)); }
       );
     }
   });
@@ -3329,7 +3341,7 @@ function saveTemplateFlow() {
 }
 
 function copyFromFlow() {
-  var live = G.live;
+  var live = gx().live;
   if (!live || !live.hasAccount) {
     toast("this terminal's account is not known yet: connect it once", 'bad');
     return;
@@ -3348,9 +3360,10 @@ function copyFromFlow() {
 }
 
 function replaceRulesFlow(source, said, count) {
-  var have = G.live ? G.live.rules.length : 0;
+  var cx = gx();
+  var have = cx.live ? cx.live.rules.length : 0;
   if (!have) {
-    gact(api().guard_apply_rules(G.tid, source));
+    cx.act(api().guard_apply_rules(cx.tid, source));
     return;
   }
   confirmModal(
@@ -3358,33 +3371,36 @@ function replaceRulesFlow(source, said, count) {
     "This account's rules are replaced by the " + count + ' from ' + said
     + '. Its initial balance is kept.',
     'Replace them', true,
-    function () { gact(api().guard_apply_rules(G.tid, source)); }
+    function () { cx.act(api().guard_apply_rules(cx.tid, source)); }
   );
 }
 
 function clearLatchFlow(r) {
+  var cx = gx();
   confirmModal(
     "Clear " + r.title + "'s breach?",
     'The slave may take new trades again as soon as the rule is back under the point it '
     + 'acts at. Clear it only if the firm has reset this account, or the breach was a mistake.',
     'Clear it', true,
-    function () { gact(api().guard_clear_latch(G.tid, r.id)); }
+    function () { cx.act(api().guard_clear_latch(cx.tid, r.id)); }
   );
 }
 
 function removeRuleFlow(r) {
+  var cx = gx();
   confirmModal(
     'Remove ' + r.title + '?',
     'The rule and how it is set are forgotten.',
     'Remove it', true,
-    function () { gact(api().guard_remove_rule(G.tid, r.id)); }
+    function () { cx.act(api().guard_remove_rule(cx.tid, r.id)); }
   );
 }
 
 // The rule form, built from the parameters the rule declares -- a new rule needs nothing
 // here. The engine checks values and words the sentence; the form only asks.
 function openRuleForm(type, ruleId, preset) {
-  api().guard_form(G.tid, type, ruleId).then(function (f) {
+  var cx = gx();
+  api().guard_form(cx.tid, type, ruleId).then(function (f) {
     if (!f.ok) { toast(f.message, 'bad'); return; }
     var body = document.createElement('div');
     body.className = 'gform';
@@ -3405,7 +3421,7 @@ function openRuleForm(type, ruleId, preset) {
         // Remember the form as it stands, so the catalog card can offer the way back and
         // the reopened form holds what was already typed.
         var held = {
-          tid: G.tid, type: type, ruleId: ruleId, title: f.title,
+          tid: cx.tid, type: type, ruleId: ruleId, title: f.title,
           values: collect(), enabled: tick.checked
         };
         closeModal();
@@ -3494,7 +3510,7 @@ function openRuleForm(type, ruleId, preset) {
       showParts();
       clearTimeout(checkTimer);
       checkTimer = setTimeout(function () {
-        api().guard_check(G.tid, type, collect()).then(function (r) {
+        api().guard_check(cx.tid, type, collect()).then(function (r) {
           f.fields.forEach(function (field) {
             var wrap = body.querySelector('.gform-field[data-name="' + field.name + '"]');
             wrap.querySelector('.gform-err').textContent = r.errors[field.name] || '';
@@ -3510,7 +3526,7 @@ function openRuleForm(type, ruleId, preset) {
       body: body,
       confirm: 'Save',
       onConfirm: function () {
-        gact(api().guard_save_rule(G.tid, type, ruleId, collect(), tick.checked));
+        cx.act(api().guard_save_rule(cx.tid, type, ruleId, collect(), tick.checked));
       }
     });
     showParts();
@@ -3744,7 +3760,8 @@ function propNameModal(title, start, go, fn) {
   input.select();
 }
 
-function propDetailsFlow(c) {
+function propDetailsFlow(c, act) {
+  var go = act || pact;
   api().prop_details_form(c.id).then(function (f) {
     if (!f.ok) { toast(f.message, 'bad'); return; }
     var body = document.createElement('div');
@@ -3778,7 +3795,7 @@ function propDetailsFlow(c) {
       body: body,
       confirm: 'Save details',
       onConfirm: function () {
-        pact(api().prop_set_details(c.id, fee.value, days.value, dl.value));
+        go(api().prop_set_details(c.id, fee.value, days.value, dl.value));
       }
     });
     fee.focus();
@@ -3809,13 +3826,14 @@ function propDeleteFlow(c) {
   );
 }
 
-function propUnlinkFlow(c, s) {
+function propUnlinkFlow(c, s, act) {
+  var go = act || pact;
   confirmModal(
     'Unlink ' + s.name + '?',
     'It leaves ' + c.name + '’s chain and stops reading its rules. Rules it kept '
     + 'under its own name from before linking come back; otherwise it is unguarded.',
     'Unlink it', true,
-    function () { pact(api().prop_unlink(c.id, s.key)); }
+    function () { go(api().prop_unlink(c.id, s.key)); }
   );
 }
 
@@ -3836,7 +3854,8 @@ function propLinkFlow(c) {
   pickModal('Link which account into ' + c.name + '?', options, 'search name, account id, server…');
 }
 
-function propLinkForm(c, a) {
+function propLinkForm(c, a, act) {
+  var go = act || pactMessages;
   api().prop_link_form(c.id, a.key).then(function (f) {
     if (!f.ok) { toast(f.message, 'bad'); return; }
     var body = document.createElement('div');
@@ -3891,7 +3910,7 @@ function propLinkForm(c, a) {
       body: body,
       confirm: 'Link as current stage',
       onConfirm: function () {
-        pactMessages(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked)));
+        go(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked)));
       }
     });
   }, function () { toast('The engine did not answer; try again.', 'bad'); });
@@ -3963,6 +3982,7 @@ function renderBins() {
   var list = $('bins-list');
   list.textContent = '';
   live.bins.forEach(function (b) { list.appendChild(binCard(b, rot)); });
+  $('bins-setup').hidden = !!live.bins.length;
   $('bins-empty').hidden = !!live.bins.length;
   $('bins-note').hidden = !live.bins.length;
 }
@@ -4297,6 +4317,69 @@ function binsAssignFlow(b) {
   });
   say();
   input.focus();
+}
+
+function binsSetupFlow() {
+  // Bins from nothing: pick who joins the rotation, the binner lays them out (K from
+  // the count, a conservative bin for phase-2/funded, same-firm accounts apart,
+  // values balanced). Marks default to everyone — unticking is the opt-out — and
+  // nothing trades until a bin is activated.
+  var live = BN.live;
+  if (!live) return;
+  if (!live.binnable.length) {
+    toast('No account to bin: connect or log the slave accounts in first.', 'bad');
+    return;
+  }
+  var picked = {};
+  // Accounts flagged "joins the rotation" on their own page are the pre-pick; with no
+  // flags set anywhere, everyone starts ticked and unticking stays the opt-out.
+  var flagged = live.binnable.some(function (a) { return a.pool; });
+  live.binnable.forEach(function (a) { if (!flagged || a.pool) picked[a.key] = true; });
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'These accounts join the rotation; untick any that should keep '
+    + 'trading on every signal. Phase comes from the account’s prop designation (a login '
+    + 'linked as a later stage of a chain reads as phase 2 or funded, and gets the '
+    + 'conservative bin) and the challenge cost from its Details… — fill those in first '
+    + 'for accurate grouping. Nothing trades until you activate a bin.'
+    + (flagged ? ' Accounts flagged “joins the rotation” on their page are pre-picked.' : '');
+  body.appendChild(note);
+  var list = document.createElement('div');
+  list.className = 'pick-list';
+  body.appendChild(list);
+  var ok = $('modal-confirm');
+  function say() {
+    var n = Object.keys(picked).length;
+    ok.disabled = !n;
+    ok.textContent = 'Create bins for ' + n + ' account' + (n === 1 ? '' : 's');
+  }
+  live.binnable.forEach(function (a) {
+    var row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+    row.appendChild(cardLine('pick-label', a.name));
+    var bits = [];
+    if (a.name !== a.key) bits.push(a.key);
+    if (a.stage) bits.push(a.stage >= 3 ? 'funded' : 'phase ' + a.stage);
+    else bits.push('not in a prop chain');
+    bits.push(a.fee ? '$' + a.fee + ' fee' : 'no fee entered');
+    if (a.pool) bits.push('joins the rotation');
+    row.appendChild(cardLine('pick-sub muted', bits.join(' · ')));
+    row.addEventListener('click', function () {
+      if (picked[a.key]) delete picked[a.key]; else picked[a.key] = true;
+      row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+      say();
+    });
+    list.appendChild(row);
+  });
+  showModal({
+    title: 'Set up the rotation’s bins?',
+    body: body,
+    confirm: 'Create the bins',
+    onConfirm: function () { bact(api().bins_setup(Object.keys(picked))); }
+  });
+  say();
 }
 
 function binsActivateFlow(b) {
@@ -5273,7 +5356,7 @@ function revertSettingsFlow() {
 // with each check), and refills from the engine only while the form holds no edits.
 var D = {
   tid: '',
-  tab: 'overview', // which tab is up: 'overview' (the TUI enter page) or 'settings'
+  tab: 'overview', // which tab is up: 'overview' (the TUI enter page), 'account' or 'settings'
   live: null,
   ov: null,        // last terminal_overview_state() answer
   ovDrawn: '',     // what the overview was last built from, so a quiet poll redraws nothing
@@ -5313,13 +5396,311 @@ function openTerminalDetail(tid, tab, focusTicket) {
 function tdShowTab(name, opening) {
   D.tab = name;
   $('td-tab-overview').setAttribute('aria-selected', String(name === 'overview'));
+  $('td-tab-account').setAttribute('aria-selected', String(name === 'account'));
   $('td-tab-settings').setAttribute('aria-selected', String(name === 'settings'));
   $('td-overview').hidden = name !== 'overview';
+  $('td-account').hidden = name !== 'account';
   $('td-settings').hidden = name !== 'settings';
   // The copy-settings-from dropdown belongs to the form; renderTdetail brings it back.
   if (name !== 'settings') $('td-copyfrom').hidden = true;
   D.ovDrawn = '';
+  AH.drawn = '';
   if (!opening) pollTdetail();
+}
+
+// --- the Account tab: everything the ACCOUNT itself carries, set from this one page ---
+// Name, prop designation, guard rules, rotation membership. The Guards, Prop and
+// Rotation pages stay the fleet-wide ledgers of the same facts; the guard flows they
+// share are routed here through gx().
+var AH = { live: null, drawn: '' };
+
+function aact(promise) {
+  pageAct(promise, AH, pollTdetail);
+}
+
+function aactMessages(promise) {
+  // Linking says several things, each its own toast — pactMessages' way, aimed here.
+  promise.then(function (r) {
+    if (r.messages) {
+      r.messages.forEach(function (m) {
+        toast(m.text, m.tone, m.tone === 'warn' || m.tone === 'bad' ? 9000 : 4500);
+      });
+    } else if (r.message) {
+      toast(r.message, r.ok ? 'ok' : 'bad');
+    }
+    AH.drawn = '';
+    pollTdetail();
+  }, function () {
+    toast('The engine did not answer; try again.', 'bad');
+  });
+}
+
+function hubAccount() {
+  // The account as the prop flows want it said: this terminal's, by its best name.
+  var live = AH.live;
+  return { key: live.key, name: live.accountName || live.key };
+}
+
+function hubBtn(label, fn, disabled) {
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'plain-btn';
+  b.textContent = label;
+  b.disabled = !!disabled;
+  b.addEventListener('click', fn);
+  return b;
+}
+
+function renderAccountHub() {
+  var live = AH.live;
+  if (!live) return;
+  var key = JSON.stringify(live);
+  if (key === AH.drawn) return;
+  AH.drawn = key;
+
+  var none = !live.key;
+  $('ah-none').hidden = !none;
+  $('ah-grid').hidden = none;
+  $('ah-guards-panel').hidden = none || !live.guards;
+  $('ah-owned').hidden = none || !live.ownedBy;
+  if (none) return;
+  var readOnly = !!live.ownedBy;
+  if (readOnly) {
+    $('ah-owned').textContent = 'owned by profile ‘' + live.ownedBy
+      + '’ — read-only here: everything below can be read, not changed';
+  }
+
+  $('ah-key').textContent = live.key;
+  var nameInput = $('ah-name');
+  if (document.activeElement !== nameInput) nameInput.value = live.accountName || '';
+  nameInput.placeholder = live.key;
+  nameInput.disabled = readOnly;
+  $('ah-name-save').disabled = readOnly;
+
+  renderHubProp(live, readOnly);
+  renderHubRotation(live, readOnly);
+  if (live.guards) renderHubGuards(live.guards, readOnly);
+}
+
+function renderHubProp(live, readOnly) {
+  var box = $('ah-prop');
+  box.textContent = '';
+  var p = live.prop.linked;
+  if (p) {
+    var head = document.createElement('div');
+    head.className = 'ah-prop-head';
+    head.appendChild(cardLine('ah-prop-name', p.name));
+    head.appendChild(cardLine('small muted', 'stage ' + p.stage + ' of ' + p.stages
+      + (p.current
+        ? (p.stage >= 3 ? ' — funded' : ' — phase ' + p.stage) + ', reads the chain’s rules'
+        : ' (a closed stage)')));
+    box.appendChild(head);
+    var bits = [p.feePaid ? '$' + p.feePaid + ' fee' : 'no fee entered'];
+    if (p.minDays) bits.push(p.minDays + ' min days');
+    if (p.deadline) bits.push('due ' + p.deadline);
+    box.appendChild(cardLine('small muted', bits.join(' · ')));
+    var acts = document.createElement('div');
+    acts.className = 'ah-acts';
+    acts.appendChild(hubBtn('Details…', function () {
+      propDetailsFlow({ id: p.cid, name: p.name }, aact);
+    }, readOnly));
+    acts.appendChild(hubBtn('Unlink', function () {
+      propUnlinkFlow({ id: p.cid, name: p.name }, hubAccount(), aact);
+    }, readOnly));
+    box.appendChild(acts);
+    return;
+  }
+  box.appendChild(cardLine('muted', 'Not a prop account — its guard rules are its own.'));
+  var acts2 = document.createElement('div');
+  acts2.className = 'ah-acts';
+  acts2.appendChild(hubBtn('A prop account…', function () { hubPropNew(); }, readOnly));
+  if (live.prop.chains.length) {
+    acts2.appendChild(hubBtn('Next stage of…', function () { hubPropStage(); }, readOnly));
+  }
+  box.appendChild(acts2);
+}
+
+function hubPropNew() {
+  // Designate this account a prop: a chain is made and the account linked as its first
+  // stage in one gesture — the link adopts the account's own rules and initial balance
+  // as the chain's, so nothing set here before is lost.
+  propNameModal('New prop account', '', 'Create it', function (name) {
+    api().prop_create(name).then(function (r) {
+      if (!r.ok) { toast(r.message, 'bad'); return; }
+      toast(r.message, 'ok');
+      propLinkForm({ id: r.id, name: name }, hubAccount(), aactMessages);
+    }, function () { toast('The engine did not answer; try again.', 'bad'); });
+  });
+}
+
+function hubPropStage() {
+  // This login is the next stage of an existing chain: it inherits the chain's guard
+  // rules and initial balance from the moment it links — the inheritance the user asked
+  // to be able to take from this one page.
+  var options = AH.live.prop.chains.map(function (c) {
+    return {
+      label: c.name,
+      sub: c.stages + ' stage' + (c.stages === 1 ? '' : 's')
+        + (c.currentName ? ' · current: ' + c.currentName : ' · empty'),
+      fn: function () { propLinkForm({ id: c.cid, name: c.name }, hubAccount(), aactMessages); }
+    };
+  });
+  pickModal('This account is the next stage of…', options, 'search the chains…');
+}
+
+function renderHubRotation(live, readOnly) {
+  var box = $('ah-rot');
+  box.textContent = '';
+  var r = live.rotation;
+  if (r.bin) {
+    var state = r.bin.live ? ' — the live bin'
+      : r.bin.resting ? ' — resting'
+      : r.rotationOn ? '' : ' — rotation not started';
+    box.appendChild(cardLine('', 'In bin ‘' + r.bin.name + '’' + state + '.'));
+    var go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'linklike';
+    go.textContent = 'Arranged on the Rotation page';
+    go.addEventListener('click', function () { showPage('bins'); });
+    box.appendChild(go);
+    return;
+  }
+  var wrap = document.createElement('div');
+  wrap.className = 'tick-wrap';
+  var tick = document.createElement('input');
+  tick.type = 'checkbox';
+  tick.id = 'ah-pool';
+  tick.checked = !!r.pool;
+  tick.disabled = readOnly;
+  var label = document.createElement('label');
+  label.className = 'flabel';
+  label.setAttribute('for', 'ah-pool');
+  label.textContent = 'Joins the rotation';
+  wrap.appendChild(tick);
+  wrap.appendChild(label);
+  box.appendChild(wrap);
+  box.appendChild(cardLine('field-note muted',
+    'Set up bins on the Rotation page pre-picks flagged accounts; an account already '
+    + 'in a bin is in the rotation by that fact.'));
+  tick.addEventListener('change', function () {
+    aact(api().bins_pool(live.key, tick.checked));
+  });
+}
+
+function renderHubGuards(g, readOnly) {
+  var initial = $('ah-g-initial');
+  if (document.activeElement !== initial) {
+    initial.value = g.initialBalance === null || g.initialBalance === undefined
+      ? '' : String(g.initialBalance);
+  }
+  initial.disabled = !g.hasAccount || readOnly;
+  $('ah-g-all').checked = !!g.enabled;
+  $('ah-g-all').disabled = readOnly;
+  $('ah-g-add').disabled = readOnly;
+  $('ah-g-templates').disabled = readOnly;
+  $('ah-g-copy').disabled = readOnly;
+  var notes = [];
+  if (g.prop) {
+    notes.push('these are prop account ‘' + g.prop.name + '’s rules, read by every linked stage');
+  }
+  if (!g.enabled) notes.push('ALL OFF — every rule is ignored until All on is ticked again');
+  if (!g.isSlave) {
+    notes.push('not copying as a slave yet — the rules stay with the account and act from '
+      + 'its first copied trade');
+  }
+  $('ah-g-note').textContent = notes.join(' · ');
+  $('ah-g-note').hidden = !notes.length;
+  var rows = $('ah-g-rows');
+  rows.textContent = '';
+  g.rules.forEach(function (r) { rows.appendChild(hubRuleRow(r, readOnly)); });
+  $('ah-g-empty').hidden = g.rules.length > 0;
+}
+
+function hubRuleRow(r, readOnly) {
+  // The Guards page's row, without its selection-and-footer model: clicking the row
+  // opens the rule's form, the row's own small buttons do the rest.
+  var row = document.createElement('div');
+  row.setAttribute('role', 'row');
+  row.className = 'grule' + (r.latched ? ' latched' : '') + (r.enabled ? '' : ' off');
+
+  var title = document.createElement('span');
+  title.setAttribute('role', 'cell');
+  title.className = 'grule-title';
+  title.textContent = r.title;
+  if (!r.enabled) title.appendChild(cardLine('cell-sub muted', 'off'));
+  else if (r.latched) title.appendChild(cardLine('pill red', 'HELD'));
+  row.appendChild(title);
+
+  var limit = document.createElement('span');
+  limit.setAttribute('role', 'cell');
+  limit.className = 'mono grule-limit';
+  limit.textContent = r.limitText || '—';
+  if (r.basis) limit.appendChild(cardLine('cell-sub muted', r.basis));
+  row.appendChild(limit);
+
+  row.appendChild(guardUsedCell(r));
+
+  var breach = document.createElement('span');
+  breach.setAttribute('role', 'cell');
+  breach.textContent = r.onBreach || '—';
+  if (r.actAt !== null && r.actAt !== undefined) {
+    breach.appendChild(cardLine('cell-sub muted', 'at ' + Math.round(r.actAt * 100) + '% of it'));
+  }
+  row.appendChild(breach);
+
+  var last = document.createElement('span');
+  last.setAttribute('role', 'cell');
+  last.className = 'grule-last';
+  if (r.last) {
+    var head = document.createElement('span');
+    head.className = 'cell-line';
+    head.appendChild(cardLine('muted', r.last.when + (r.last.ticket ? ' ' + r.last.ticket : '')));
+    head.appendChild(cardLine('gact-act ' + actionTone(r.last.action), r.last.action));
+    last.appendChild(head);
+    if (r.last.detail) last.appendChild(cardLine('cell-sub muted', r.last.detail));
+  } else {
+    last.appendChild(cardLine('muted', 'nothing yet'));
+  }
+  if (!readOnly) {
+    var tools = document.createElement('span');
+    tools.className = 'cell-line';
+    if (r.latched) {
+      var clear = document.createElement('button');
+      clear.type = 'button';
+      clear.className = 'row-btn';
+      clear.textContent = 'Clear';
+      clear.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        clearLatchFlow(r);
+      });
+      tools.appendChild(clear);
+    }
+    var flip = document.createElement('button');
+    flip.type = 'button';
+    flip.className = 'row-btn';
+    flip.textContent = r.enabled ? 'Off' : 'On';
+    flip.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      aact(api().guard_toggle_rule(D.tid, r.id));
+    });
+    tools.appendChild(flip);
+    var rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'row-btn';
+    rm.textContent = 'Remove';
+    rm.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      removeRuleFlow(r);
+    });
+    tools.appendChild(rm);
+    last.appendChild(tools);
+  }
+  row.appendChild(last);
+
+  if (!readOnly) {
+    row.addEventListener('click', function () { openRuleForm(r.type, r.id); });
+  }
+  return row;
 }
 
 function tdIsSlave() { return D.live && D.live.role === 'slave'; }
@@ -5862,6 +6243,21 @@ var pollTdetail = registerPoll('tdetail', 1000, function () {
       D.ov = live;
       renderTdHead(live);
       renderTdOverview(live);
+    }, function () { tdetailBusy = false; });
+    return;
+  }
+  if (D.tab === 'account') {
+    api().account_hub_state(tid).then(function (live) {
+      tdetailBusy = false;
+      if (S.page !== 'tdetail' || D.tab !== 'account' || tid !== D.tid) return;
+      if (!live.ok) {
+        toast(live.message, 'bad');
+        showPage('terminals');
+        return;
+      }
+      AH.live = live;
+      $('td-name').textContent = live.name;
+      renderAccountHub();
     }, function () { tdetailBusy = false; });
     return;
   }
@@ -6538,6 +6934,7 @@ function wire() {
   $('bins-new').addEventListener('click', binsNewFlow);
   $('bins-period').addEventListener('click', binsPeriodFlow);
   $('bins-breakers').addEventListener('click', binsBreakersFlow);
+  $('bins-setup').addEventListener('click', binsSetupFlow);
   $('bins-stop').addEventListener('click', binsStopFlow);
   $('bins-recompute').addEventListener('click', function () {
     bact(api().bins_recompute());
@@ -6576,7 +6973,28 @@ function wire() {
   // --- terminal detail page ---
   $('td-back').addEventListener('click', function () { showPage('terminals'); });
   $('td-tab-overview').addEventListener('click', function () { tdShowTab('overview'); });
+  $('td-tab-account').addEventListener('click', function () { tdShowTab('account'); });
   $('td-tab-settings').addEventListener('click', function () { tdShowTab('settings'); });
+
+  // --- the Account tab's own controls (the dynamic ones are built per render) ---
+  $('ah-name-save').addEventListener('click', function () {
+    if (!AH.live || !AH.live.key) return;
+    aact(api().rename_account(D.tid, $('ah-name').value));
+  });
+  $('ah-g-all').addEventListener('change', function () {
+    aact(api().guard_toggle_all(D.tid));
+  });
+  $('ah-g-initial').addEventListener('change', function () {
+    var g = AH.live ? AH.live.guards : null;
+    if (!g) return;
+    var had = g.initialBalance === null || g.initialBalance === undefined
+      ? '' : String(g.initialBalance);
+    var now = $('ah-g-initial').value.trim();
+    if (now !== had) aact(api().guard_set_initial(D.tid, now));
+  });
+  $('ah-g-add').addEventListener('click', function () { addRuleFlow(); });
+  $('ah-g-templates').addEventListener('click', function () { templatesFlow(); });
+  $('ah-g-copy').addEventListener('click', function () { copyFromFlow(); });
   $('ov-rule-edit').addEventListener('click', function () { tdShowTab('settings'); });
   $('td-login-btn').addEventListener('click', function () {
     if (D.tid) accountLoginFlow({ tid: D.tid });
