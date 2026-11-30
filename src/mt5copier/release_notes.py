@@ -78,6 +78,16 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " so filling those in first makes the grouping accurate, and the result is"
             " ordinary bins: rename, rearrange or delete anything, and nothing trades"
             " until you activate one.",
+            "A terminal's page grew an Account tab: everything the account itself"
+            " carries, set in one place. Rename the account, designate it a prop — a new"
+            " chain, or the next stage of an existing one, which hands it the chain's"
+            " guard rules and initial balance on the spot — edit its guard rules in the"
+            " same table the Guards page shows, and flag it as joining the rotation, all"
+            " without leaving the page. The designation is yours, never guessed: live"
+            " and demo say nothing about prop-ness, because demo evaluations are props"
+            " too. The Guards, Prop accounts and Rotation pages stay as the across-"
+            "accounts views of the same facts, and the rotation flag is what Set up"
+            " bins… pre-picks.",
         ),
     ),
     (

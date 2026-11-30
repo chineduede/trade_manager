@@ -2129,6 +2129,75 @@ class DesktopApi:
         """The friendly name when one is kept, else the key itself (``login@server``)."""
         return self._cfg.account_names.get(key) or key
 
+    def account_hub_state(self, tid: str) -> dict[str, Any]:
+        """Everything the terminal detail page's Account tab redraws from: the account's
+        identity and friendly name, its prop designation, its guard rules (the Guards
+        page's own reading, embedded whole) and its place in the rotation -- one call per
+        poll, so everything the account itself carries is set from the one page. The
+        Guards, Prop and Rotation pages stay the fleet-wide ledgers of the same facts."""
+        self._refresh_shared()
+        tcfg = self._cfg.terminals.get(str(tid))
+        if tcfg is None:
+            return _no("that terminal is gone; rescan")
+        tid = tcfg.terminal_id
+        name = self._cfg.display_name(tid)
+        key = account_key(tcfg.last_login, tcfg.last_server)
+        if key is None:
+            return {"ok": True, "name": name, "key": None}
+        guards: dict[str, Any] | None = self.guards_state(tid)
+        if guards is not None and guards.get("selected") != tid:
+            # The guards reading could not key rules to this terminal and fell back to
+            # another chip: better no editor here than someone else's rules.
+            guards = None
+        prop_doc = self._prop_store.current()
+        found = prop_doc.container_of(key)
+        linked = None
+        if found is not None:
+            cid, c = found
+            linked = {
+                "cid": cid,
+                "name": c.name,
+                "stage": c.stages.index(key) + 1,
+                "stages": len(c.stages),
+                "current": c.current == key,
+                "feePaid": c.fee_paid,
+                "minDays": c.min_days,
+                "deadline": c.deadline,
+            }
+        chains = [
+            {
+                "cid": cid,
+                "name": c.name,
+                "stages": len(c.stages),
+                "currentName": self._account_name(c.current) if c.current else None,
+            }
+            for cid, c in sorted(prop_doc.containers.items(), key=lambda kv: kv[1].name.casefold())
+        ]
+        bins_doc = self._bin_store.current()
+        held = bins_doc.bin_of(key)
+        bin_row = None
+        if held is not None:
+            bid, b = held
+            bin_row = {
+                "name": b.name,
+                "live": bins_doc.rotation.active == bid and not bins_doc.rotation.retired,
+                "resting": bins_doc.resting(key),
+            }
+        return {
+            "ok": True,
+            "name": name,
+            "key": key,
+            "accountName": self._cfg.account_names.get(key),
+            "ownedBy": ownership.owned_elsewhere(key),
+            "prop": {"linked": linked, "chains": chains},
+            "rotation": {
+                "bin": bin_row,
+                "pool": key in bins_doc.pool,
+                "rotationOn": bins_doc.rotation.active is not None,
+            },
+            "guards": guards,
+        }
+
     def prop_state(self) -> dict[str, Any]:
         """Everything the Prop accounts page redraws from: each container with its chain,
         its rules as guards.json holds them under the container's identity, and the
@@ -2619,6 +2688,7 @@ class DesktopApi:
                     "firm": server.split("-")[0].split(".")[0].casefold(),
                     "stage": stage,
                     "fee": fee,
+                    "pool": akey in doc.pool,
                 }
             )
         binnable.sort(key=lambda a: str(a["name"]).casefold())
@@ -2757,6 +2827,17 @@ class DesktopApi:
         if refused:
             said += "; not " + "; ".join(refused)
         return _ok(said)
+
+    def bins_pool(self, key: str, on: bool) -> dict[str, Any]:
+        """The "joins the rotation" flag, flipped from the account's own page. Advice
+        to the setup flow (pre-picked there) and consent for the self-maintaining
+        binner; an account already binned is in the rotation by that fact."""
+        why = self._bin_store.set_pool(str(key), bool(on))
+        if why is not None:
+            return _no(why)
+        return _ok(
+            "in the rotation pool — Set up bins pre-picks it" if on else "out of the rotation pool"
+        )
 
     def bins_setup(self, keys: list[str]) -> dict[str, Any]:
         """Bins from nothing: the chosen accounts are laid out by the binner's own
