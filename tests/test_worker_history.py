@@ -186,3 +186,59 @@ def test_poll_carries_offset_and_deals() -> None:
     session = _connected(mt5)
     snap = session.poll("TID", seq=1, attempts=0)
     assert snap.server_offset_s is None and snap.deals is None
+
+
+# --- the inactivity reading --------------------------------------------------------------------
+
+
+def test_the_newest_opening_fill_is_the_inactivity_reading() -> None:
+    """Opening fills only: a close, a deposit or a credit resets no prop firm's
+    inactivity clock, so it must not reset this one."""
+    mt5 = ClockMT5()
+    session = _connected(mt5)
+    now = 1_000_000_000.0
+    day = 86400
+    mt5.history = [
+        FakeDeal(ticket=1, time=int(now - 20 * day) + mt5.offset, type=0, entry=0),  # older open
+        FakeDeal(ticket=2, time=int(now - 5 * day) + mt5.offset, type=1, entry=0),  # newest open
+        FakeDeal(ticket=3, time=int(now - day) + mt5.offset, type=1, entry=1),  # a close
+        FakeDeal(ticket=4, time=int(now - 3600) + mt5.offset, type=2, entry=0),  # a deposit
+    ]
+    session._refresh_history(mt5.offset, now=now)
+    assert session._hist_ok
+    assert session._hist_last_trade == now - 5 * day
+
+
+def test_thirty_quiet_days_is_an_honest_none() -> None:
+    mt5 = ClockMT5()
+    session = _connected(mt5)
+    session._refresh_history(mt5.offset, now=1_000_000.0)
+    assert session._hist_ok
+    assert session._hist_last_trade is None
+
+
+def test_a_failed_inactivity_read_claims_nothing_and_retries_later() -> None:
+    mt5 = ClockMT5()
+    mt5.history = None
+    session = _connected(mt5)
+    now = 1_000_000.0
+    session._refresh_history(mt5.offset, now=now)
+    assert not session._hist_ok, "a failed read must never pass for thirty quiet days"
+    reads = len(mt5.deal_reads)
+    session._refresh_history(mt5.offset, now=now + 1.0)  # inside the retry hold-off
+    assert len(mt5.deal_reads) == reads
+    mt5.history = []
+    session._refresh_history(mt5.offset, now=now + 601.0)
+    assert session._hist_ok
+
+
+def test_the_inactivity_read_is_daily_not_per_poll() -> None:
+    mt5 = ClockMT5()
+    session = _connected(mt5)
+    now = 1_000_000.0
+    session._refresh_history(mt5.offset, now=now)
+    reads = len(mt5.deal_reads)
+    session._refresh_history(mt5.offset, now=now + 3600.0)
+    assert len(mt5.deal_reads) == reads
+    session._refresh_history(mt5.offset, now=now + 24 * 3600.0)
+    assert len(mt5.deal_reads) == reads + 1

@@ -1,7 +1,8 @@
 # Account facts redesign — props without containers
 
-*Agreed 2026-11-30 from hands-on of the 0.2.0 Account tab. Status: DESIGN ONLY — nothing
-built. The next session starts here by designing the artifacts (UI mockups) before code.*
+*Agreed 2026-11-30 from hands-on of the 0.2.0 Account tab. Status: BUILT on the
+`account-facts` branch, 2026-11-30, after the UI-mockup artifact session; this document
+stays as the design record. Hands-on pending.*
 
 ## The idea, in the user's words
 

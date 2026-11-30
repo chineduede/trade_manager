@@ -883,6 +883,13 @@ body.dragging-terminals .zone-cue { display: inline-block; }
 .prop-stage-tag { font-size: 12px; font-weight: 600; min-width: 118px; }
 .prop-stage-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .prop-stage:not(.current) .prop-stage-name { color: var(--muted); font-weight: 500; }
+/* The roll-up row's one action: the account's name, through to its own page. */
+.prop-row-link {
+  border: 0; background: transparent; padding: 0; font: inherit;
+  font-weight: 600; color: var(--fg); cursor: pointer;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.prop-row-link:hover { color: var(--blue); text-decoration: underline; }
 #prop-note, #bins-note { max-width: 760px; }
 .prop-card.bin-live { border-color: var(--green); }
 #bins-warnings { display: flex; flex-direction: column; gap: 4px; }
@@ -1261,20 +1268,25 @@ ul.notes-lines {
 }
 #flatten-btn:hover { background: rgba(229, 100, 90, 0.12); }
 
-/* The symbol search dropdown: the feed broker's catalog under the ticket's symbol field. */
-#symbol-drop {
+/* The symbol search dropdown: the feed broker's catalog under the ticket's symbol field.
+   The Account tab's company field wears the same dropdown for companies already entered. */
+#symbol-drop, #ah-company-drop {
   position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30;
   max-height: 242px; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   display: flex; flex-direction: column; padding: 4px;
 }
-#symbol-drop button {
+#symbol-drop button, #ah-company-drop button {
   text-align: left; padding: 9px 12px; border: 0; border-radius: 6px;
   background: transparent; color: var(--fg);
   font-family: var(--mono); font-size: 13.5px;
 }
-#symbol-drop button:hover, #symbol-drop button.sel { background: var(--panel-raise); }
+#symbol-drop button:hover, #symbol-drop button.sel,
+#ah-company-drop button:hover, #ah-company-drop button.sel { background: var(--panel-raise); }
+#ah-company-drop button { font-family: 'Inter', system-ui, sans-serif; font-size: 14px; }
+.ah-dd-wrap { position: relative; display: flex; }
+.ah-dd-wrap input { min-width: 0; }
 
 /* --- help page --------------------------------------------------------------------------- */
 #page-help { max-width: 920px; }
@@ -1302,10 +1314,45 @@ ul.notes-lines {
 #ah-key { margin-bottom: 10px; }
 .ah-line { display: flex; gap: 8px; align-items: center; }
 .ah-line input { flex: 1 1 auto; min-width: 0; }
-.ah-prop-head { display: flex; flex-direction: column; gap: 2px; }
-.ah-prop-name { font-weight: 600; }
 .ah-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-#ah-prop, #ah-rot { display: flex; flex-direction: column; gap: 8px; }
+#ah-rot { display: flex; flex-direction: column; gap: 8px; }
+/* The merged Prop & rotation card: two of the grid's three columns, facts on the left,
+   the rotation readout to the right of a hairline. On the one-column layout it folds
+   back to a single cell and the rotation drops below the facts. */
+.td-span2 { grid-column: span 2; }
+.ah-pr-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px 28px; }
+.ah-facts { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ah-rot-col {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  border-left: 1px solid var(--hairline-soft); padding-left: 28px;
+}
+@media (max-width: 1360px) {
+  .td-span2 { grid-column: auto; }
+  .ah-pr-grid { grid-template-columns: 1fr; }
+  .ah-rot-col { border-left: 0; padding-left: 0; border-top: 1px solid var(--hairline-soft); padding-top: 14px; }
+}
+#ah-kept { display: flex; flex-direction: column; gap: 6px; }
+#ah-facts-form { display: flex; flex-direction: column; gap: 16px; }
+#ah-fee { max-width: 180px; }
+#ah-cont { font-family: var(--mono); font-size: 13.5px; }
+.red-link { color: var(--red); }
+.switch-label { font-weight: 600; cursor: pointer; }
+/* The sliding designation switch: a real checkbox wearing a track and knob. */
+.switch { position: relative; display: inline-block; width: 40px; height: 22px; flex: 0 0 auto; }
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: pointer; }
+.switch .sw {
+  position: absolute; inset: 0; border-radius: 999px; pointer-events: none;
+  background: var(--disabled-bg); border: 1px solid var(--border);
+  transition: background 0.15s, border-color 0.15s;
+}
+.switch .sw::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--muted); transition: left 0.15s, background 0.15s;
+}
+.switch input:checked + .sw { background: var(--blue); border-color: var(--blue); }
+.switch input:checked + .sw::after { left: 20px; background: var(--bg-deep); }
+.switch input:disabled + .sw { opacity: 0.55; }
+.switch input:focus-visible + .sw { outline: 2px solid var(--blue); outline-offset: 2px; }
 #guard-toolbar2 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; margin-bottom: 6px; }
 #guard-toolbar2 .panel-head { margin: 0; }
 /* The hub rule rows' own small buttons share the global .row-btn voice; only the

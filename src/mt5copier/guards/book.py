@@ -17,7 +17,6 @@ from .. import shared_db
 from ..catalog import CLASSES, CatalogStore
 from ..logging_setup import get_logger
 from ..news import NewsCalendar
-from ..prop_accounts import PropStore
 from ..protocol import Snapshot
 from ..shared_db import SharedDb
 from .account import AccountView, last_reset, local_day
@@ -266,18 +265,12 @@ class GuardBook:
         db: SharedDb | None = None,
         calendar: NewsCalendar | None = None,
         catalog: CatalogStore | None = None,
-        props: PropStore | None = None,
     ) -> None:
         self.doc = doc
         self.calendar = calendar
         """The news calendar, asked only for an account with a news rule."""
         self.catalog = catalog
         """The symbol catalog, read only for an account with a rule about asset classes."""
-        self.props = props
-        """The prop account containers. An account linked into one reads its *rules* under
-        the container's identity (:meth:`_rules_key`); everything stateful in this book --
-        latches, day-start equity, trade counts -- stays keyed by the raw account, so a
-        closed stage's breach can never hold back the stage that replaced it."""
         self._db = db if db is not None else shared_db.get()
         state = self._load()
         self._day_equity: dict[str, dict[str, dict[str, object]]] = _section(state, "day_equity")
@@ -318,14 +311,6 @@ class GuardBook:
             for name, held in row.items():
                 out.setdefault(name, {})[key] = held
         return out
-
-    def _rules_key(self, key: str | None) -> str | None:
-        """The identity this account's *rules* are read under: its prop container's, when
-        it is linked into one. Used exactly where ``self.doc`` is consulted, and nowhere a
-        state section is keyed."""
-        if self.props is None:
-            return key
-        return self.props.current().rules_key(key)
 
     def _sections(self) -> tuple[tuple[str, dict[str, Any]], ...]:
         """Every per-account section the state file holds, for saving and adopting alike."""
@@ -391,7 +376,7 @@ class GuardBook:
         if before is None or now - before > _CONTINUITY_S:
             return
         changed = False
-        for rule in self.doc.for_account(self._rules_key(key)).rules:
+        for rule in self.doc.for_account(key).rules:
             params, problems = rule.resolved()
             if problems or "reset" not in params or "zone" not in params:
                 continue
@@ -429,7 +414,8 @@ class GuardBook:
         entry[kind] = (count if isinstance(count, int) else 0) + 1
         if not pending:
             # A market order the broker confirmed is a fill; a pending that rests is not.
-            self._last_fill[key] = {"ts": now}
+            # Merged, not replaced: the row also carries the daily history-check stamp.
+            self._last_fill[key] = {**(self._last_fill.get(key) or {}), "ts": now}
         self._dirty.add(key)
         self._save()
 
@@ -455,9 +441,41 @@ class GuardBook:
             entry["pending"] = pending - 1
         market = entry.get("market")
         entry["market"] = (market if isinstance(market, int) else 0) + 1
-        self._last_fill[key] = {"ts": now}
+        self._last_fill[key] = {**(self._last_fill.get(key) or {}), "ts": now}
         self._dirty.add(key)
         self._save()
+
+    def note_history(self, key: str | None, last_trade_at: float | None, *, now: float) -> None:
+        """Fold a terminal's own ~30-day history reading into the inactivity clock.
+
+        The history is the authority on activity -- it sees manual trades and fills from
+        before this copier ran -- but it only ever moves the clock *forward* (less idle),
+        and only with evidence: None (nothing found in the window) just stamps the check,
+        so the stored reading stands and is never mistaken for thirty quiet days.
+        """
+        if key is None:
+            return
+        self._adopt(key)
+        entry = dict(self._last_fill.get(key) or {})
+        ts = entry.get("ts")
+        if last_trade_at is not None and (
+            not isinstance(ts, int | float) or last_trade_at > float(ts)
+        ):
+            entry["ts"] = last_trade_at
+        entry["hist"] = now
+        self._last_fill[key] = entry
+        self._dirty.add(key)
+        self._save()
+
+    def history_due(self, key: str, *, now: float) -> bool:
+        """Whether this account's clock wants a history reading: never had one, or the
+        last one is a day old. Gates both the fold and the daily background peek of a
+        closed terminal. Read from this book's own state (loaded from the shared store,
+        re-adopted on every write), so a repeat across profiles is rare and, being
+        monotonic, harmless."""
+        entry = self._last_fill.get(key) or {}
+        hist = entry.get("hist")
+        return not isinstance(hist, int | float) or now - float(hist) >= 24 * 3600.0
 
     # --- latches ---------------------------------------------------------------------------
 
@@ -509,7 +527,7 @@ class GuardBook:
 
     def title(self, key: str | None, rule_id: str) -> str:
         """A rule's title, by its id on this account; ``a guard`` once it is gone."""
-        for given in self.doc.for_account(self._rules_key(key)).rules:
+        for given in self.doc.for_account(key).rules:
             if given.id == rule_id:
                 rule = REGISTRY.get(given.type)
                 return rule.title if rule is not None else given.type
@@ -534,7 +552,7 @@ class GuardBook:
         sizing_risk: float | None = None,
         decor: tuple[str, str, tuple[tuple[str, str], ...]] | None = None,
     ) -> GuardReport:
-        guards = self.doc.for_account(self._rules_key(key))
+        guards = self.doc.for_account(key)
         currency = (snap.currency if snap else None) or ""
         wants_news = self.calendar is not None and any(
             r.enabled and getattr(REGISTRY.get(r.type), "news", False) for r in guards.rules
@@ -582,7 +600,7 @@ class GuardBook:
         report = self.report(key, snap, now, sizing_risk, decor)
         if not report.enabled:
             return NO_VERDICT
-        rules = {r.id: r for r in self.doc.for_account(self._rules_key(key)).rules}
+        rules = {r.id: r for r in self.doc.for_account(key).rules}
         held: list[str] = []
         held_by: list[str] = []
         news_by: list[str] = []

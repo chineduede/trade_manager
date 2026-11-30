@@ -787,6 +787,16 @@ class Snapshot:
     """The UTC start of the window ``deals`` covers. A balance can only be rebuilt for a moment
     inside it."""
 
+    last_trade_at: float | None = None
+    """When a trade last *opened* on this account by its own ~30-day history (real UTC),
+    manual trades included -- the inactivity clock's true reading. None is "none found in
+    the window" when :attr:`trades_checked`, else simply "not read"."""
+
+    trades_checked: bool = False
+    """Whether this connection has successfully read the ~30-day history yet. Only a True
+    makes :attr:`last_trade_at` meaningful: the clock must never treat a failed read as
+    thirty quiet days."""
+
     quotes: tuple[Quote, ...] = ()
     """Current prices for the symbols a :class:`WatchCommand` asked this worker to watch,
     keyed by their clean names. Empty when nothing is watched, when the terminal is not
