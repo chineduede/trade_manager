@@ -2921,11 +2921,6 @@ function renderGuards() {
   if (!live.hasAccount) {
     notes.push("this terminal's account is not known yet: connect it once, then its rules can be set");
   } else {
-    if (live.prop) {
-      notes.push('prop account ‘' + live.prop.name + '’ — these are its rules, read by '
-        + 'every linked stage; this login is stage ' + live.prop.stage + ' of ' + live.prop.stages
-        + (live.prop.current ? '' : ' (a closed stage)'));
-    }
     if (!live.enabled) notes.push('ALL OFF — every rule is ignored until All on is ticked again');
     if (!live.isSlave) {
       notes.push('not copying as a slave yet — the rules stay with the account and act from '
@@ -3577,9 +3572,8 @@ function makeChoiceDropdown(field, onChange) {
 }
 
 // --- the prop accounts page ------------------------------------------------------------
-// Named containers with an ordered chain of stage logins; the current stage reads the
-// chain's guard rules. What links and what resolves is the engine's (prop_accounts.json
-// + guards.json, both shared stores); this page asks and draws.
+// A read-only roll-up by company of the accounts declared prop on their own Account
+// tabs. No flows live here: every row links through to where the facts are set.
 var PA = { live: null, drawn: '' };
 
 function phaseWord(p) {
@@ -3591,53 +3585,9 @@ function phaseChoices() {
   return [['1', 'Phase 1'], ['2', 'Phase 2'], ['3', 'Phase 3'], ['4', 'Funded']];
 }
 
-function phaseSeg(initial) {
-  // Four fixed choices read better laid flat than behind a dropdown: all of them
-  // visible at once, nothing to open, nothing for the modal to scroll.
-  var row = document.createElement('div');
-  row.className = 'phase-seg';
-  var current = String(initial || 1);
-  var btns = [];
-  phaseChoices().forEach(function (c) {
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'row-btn' + (c[0] === current ? ' armed' : '');
-    b.textContent = c[1];
-    b.onclick = function () {
-      current = c[0];
-      btns.forEach(function (x) { x.className = 'row-btn' + (x === b ? ' armed' : ''); });
-    };
-    btns.push(b);
-    row.appendChild(b);
-  });
-  return { el: row, value: function () { return current; } };
-}
-
 var pollProp = statePoll('prop', 1000, function () {
   return api().prop_state();
 }, PA, function () { renderProp(); });
-
-function pact(promise) {
-  pageAct(promise, PA, pollProp);
-}
-
-function pactMessages(promise) {
-  // Linking says several things (inherited rules, balance, copied settings), each its own
-  // toast, the settings save's way.
-  promise.then(function (r) {
-    if (r.messages) {
-      r.messages.forEach(function (m) {
-        toast(m.text, m.tone, m.tone === 'warn' || m.tone === 'bad' ? 9000 : 4500);
-      });
-    } else if (r.message) {
-      toast(r.message, r.ok ? 'ok' : 'bad');
-    }
-    PA.drawn = '';
-    pollProp();
-  }, function () {
-    toast('The engine did not answer; try again.', 'bad');
-  });
-}
 
 function renderProp() {
   var live = PA.live;
@@ -3645,343 +3595,101 @@ function renderProp() {
   var key = JSON.stringify(live);
   if (key === PA.drawn) return;
   PA.drawn = key;
-  $('prop-count').textContent = live.containers.length
-    ? live.containers.length + ' prop account' + (live.containers.length === 1 ? '' : 's')
+  $('prop-count').textContent = live.count
+    ? live.count + ' prop account' + (live.count === 1 ? '' : 's') + ' · '
+      + live.companies.length + (live.companies.length === 1 ? ' company' : ' companies')
     : '';
   var list = $('prop-list');
   list.textContent = '';
-  live.containers.forEach(function (c) { list.appendChild(propCard(c)); });
-  $('prop-empty').hidden = !!live.containers.length;
-  $('prop-note').hidden = !live.containers.length;
+  live.companies.forEach(function (g) { list.appendChild(companyCard(g)); });
+  $('prop-empty').hidden = !!live.count;
+  $('prop-note').hidden = !live.count;
 }
 
-function propCard(c) {
+function companyCard(g) {
   var card = document.createElement('div');
   card.className = 'prop-card';
-
   var head = document.createElement('div');
   head.className = 'prop-head';
   var name = document.createElement('span');
   name.className = 'prop-name';
-  name.textContent = c.name;
+  name.textContent = g.company || 'no company entered';
   head.appendChild(name);
   var sub = document.createElement('span');
   sub.className = 'muted small';
-  var bits = [c.rules + ' rule' + (c.rules === 1 ? '' : 's')];
-  if (c.initialBalance) bits.push('initial balance ' + money(c.initialBalance));
-  if (c.feePaid) bits.push('fee ' + money(c.feePaid));
-  if (c.phase) bits.push(phaseWord(c.phase));
-  if (!c.enabled && c.rules) bits.push('ALL OFF');
+  var bits = [g.rows.length + ' account' + (g.rows.length === 1 ? '' : 's')];
+  if (g.atRisk) bits.push(money(g.atRisk) + ' at risk');
+  var order = Object.keys(g.phases).sort().reverse();
+  bits.push(order.map(function (p) {
+    return g.phases[p] + ' ' + phaseWord(parseInt(p, 10));
+  }).join(', '));
   sub.textContent = bits.join(' · ');
   head.appendChild(sub);
-  var space = document.createElement('span');
-  space.className = 'toolbar-space';
-  head.appendChild(space);
-
-  function btn(label, cls, fn) {
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.className = cls;
-    b.textContent = label;
-    b.addEventListener('click', fn);
-    head.appendChild(b);
-  }
-  btn('Link account…', 'primary-btn', function () { propLinkFlow(c); });
-  btn('Details…', 'plain-btn', function () { propDetailsFlow(c); });
-  btn('Rename', 'plain-btn', function () { propRenameFlow(c); });
-  btn('Delete', 'danger-btn', function () { propDeleteFlow(c); });
   card.appendChild(head);
-
-  var chain = document.createElement('div');
-  chain.className = 'prop-chain';
-  if (!c.stages.length) {
-    var none = document.createElement('div');
-    none.className = 'muted small prop-stage';
-    none.textContent = 'no stages yet — link the challenge’s current login';
-    chain.appendChild(none);
-  }
-  c.stages.forEach(function (s) {
-    var row = document.createElement('div');
-    row.className = 'prop-stage' + (s.current ? ' current' : '');
-    var tag = document.createElement('span');
-    tag.className = 'prop-stage-tag ' + (s.current ? 'green' : 'muted');
-    tag.textContent = 'stage ' + s.stage + ' · ' + (s.current ? 'current' : 'closed');
-    row.appendChild(tag);
-    var who = document.createElement('span');
-    who.className = 'prop-stage-name';
-    who.textContent = s.name;
-    if (s.name !== s.key) who.dataset.tip = s.key;
-    row.appendChild(who);
-    var where = document.createElement('span');
-    where.className = 'muted small';
-    if (s.connected && s.tid) {
-      var link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'linklike';
-      link.textContent = 'on ' + s.connected + ' — its rules';
-      link.addEventListener('click', function () {
-        G.tid = s.tid;
-        G.from = null;
-        G.drawn = '';
-        showPage('guards');
-      });
-      where.appendChild(link);
-    } else if (s.connected) {
-      where.textContent = 'on ' + s.connected;
-    } else {
-      where.textContent = 'not connected';
-    }
-    row.appendChild(where);
-    // The current stage wears its inactivity clock: quietly in words, and as the same
-    // amber/red pill the terminal card raises once the clock is worth worrying about.
-    if (s.current && s.idleDays !== null && s.idleDays !== undefined) {
-      if (s.idleTier) {
-        row.appendChild(pill('IDLE ' + s.idleDays + 'D', s.idleTier));
-      } else {
-        var ago = document.createElement('span');
-        ago.className = 'muted small';
-        ago.textContent = s.idleDays === 0 ? 'traded today' : 'last fill ' + s.idleDays + 'd ago';
-        row.appendChild(ago);
-      }
-    }
-    var gap = document.createElement('span');
-    gap.className = 'toolbar-space';
-    row.appendChild(gap);
-    var un = document.createElement('button');
-    un.type = 'button';
-    un.className = 'linklike muted';
-    un.textContent = 'Unlink';
-    un.addEventListener('click', function () { propUnlinkFlow(c, s); });
-    row.appendChild(un);
-    chain.appendChild(row);
-  });
-  card.appendChild(chain);
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  g.rows.forEach(function (r) { rows.appendChild(propRow(r)); });
+  card.appendChild(rows);
   return card;
 }
 
-function propNameModal(title, start, go, fn) {
-  var body = document.createElement('div');
-  var note = document.createElement('p');
-  note.className = 'muted';
-  note.textContent = 'Name the prop account the way you say it: the firm and the size, '
-    + 'say. Up to 32 characters, and no two alike.';
-  body.appendChild(note);
-  var field = document.createElement('div');
-  field.className = 'field';
-  var label = document.createElement('label');
-  label.className = 'flabel';
-  label.setAttribute('for', 'pp-name');
-  label.textContent = 'Name';
-  var input = document.createElement('input');
-  input.id = 'pp-name';
-  input.autocomplete = 'off';
-  input.maxLength = 32;
-  input.value = start || '';
-  field.appendChild(label);
-  field.appendChild(input);
-  body.appendChild(field);
-  showModal({
-    title: title,
-    body: body,
-    confirm: go,
-    onConfirm: function () { fn(input.value); }
-  });
-  input.focus();
-  input.select();
-}
-
-function propDetailsFlow(c, act) {
-  var go = act || pact;
-  api().prop_details_form(c.id).then(function (f) {
-    if (!f.ok) { toast(f.message, 'bad'); return; }
-    var body = document.createElement('div');
-    var note = document.createElement('p');
-    note.className = 'muted';
-    note.textContent = 'The two facts the rotation’s binner reads. The fee is what the '
-      + 'challenge cost — what the account is worth protecting; clear it to forget. The '
-      + 'phase is where the current login sits — phase 2 and up ride the conservative bin.';
-    body.appendChild(note);
-    function field(id, label, value, placeholder) {
-      var wrap = document.createElement('div');
-      wrap.className = 'field';
-      var l = document.createElement('label');
-      l.className = 'flabel';
-      l.setAttribute('for', id);
-      l.textContent = label;
-      var input = document.createElement('input');
-      input.id = id;
-      input.autocomplete = 'off';
-      input.value = value === null || value === undefined ? '' : String(value);
-      if (placeholder) input.placeholder = placeholder;
-      wrap.appendChild(l);
-      wrap.appendChild(input);
-      body.appendChild(wrap);
-      return input;
-    }
-    var fee = field('pd-fee', 'Fee paid', f.feePaid, 'e.g. 540');
-    var phaseWrap = document.createElement('div');
-    phaseWrap.className = 'field';
-    var phaseLabel = document.createElement('label');
-    phaseLabel.className = 'flabel';
-    phaseLabel.textContent = 'Phase (current stage)';
-    phaseWrap.appendChild(phaseLabel);
-    var dd = phaseSeg(f.phase);
-    phaseWrap.appendChild(dd.el);
-    body.appendChild(phaseWrap);
-    showModal({
-      title: c.name + ' — details',
-      body: body,
-      confirm: 'Save details',
-      onConfirm: function () {
-        go(api().prop_set_details(c.id, fee.value, dd.value()));
-      }
-    });
-    fee.focus();
-  }, function () {
-    toast('The engine did not answer; try again.', 'bad');
-  });
-}
-
-function propNewFlow() {
-  propNameModal('New prop account', '', 'Create it', function (name) {
-    pact(api().prop_create(name));
-  });
-}
-
-function propRenameFlow(c) {
-  propNameModal('Rename ' + c.name, c.name, 'Save the name', function (name) {
-    pact(api().prop_rename(c.id, name));
-  });
-}
-
-function propDeleteFlow(c) {
-  confirmModal(
-    'Delete ' + c.name + '?',
-    'The chain is forgotten and every account in it falls back to rules of its own — '
-    + 'usually none. The accounts themselves are untouched; nothing is closed or logged out.',
-    'Delete it', true,
-    function () { pact(api().prop_delete(c.id)); }
-  );
-}
-
-function propUnlinkFlow(c, s, act) {
-  var go = act || pact;
-  confirmModal(
-    'Unlink ' + s.name + '?',
-    'It leaves ' + c.name + '’s chain and stops reading its rules. Rules it kept '
-    + 'under its own name from before linking come back; otherwise it is unguarded.',
-    'Unlink it', true,
-    function () { go(api().prop_unlink(c.id, s.key)); }
-  );
-}
-
-function propLinkFlow(c) {
-  var live = PA.live;
-  if (!live) return;
-  if (!live.linkable.length) {
-    toast('No account to link: every account the copier knows is already in a chain.', 'bad');
-    return;
+function propRow(r) {
+  var row = document.createElement('div');
+  row.className = 'prop-stage';
+  var tag = document.createElement('span');
+  tag.className = 'prop-stage-tag ' + (r.phase >= 4 ? 'green' : '');
+  tag.textContent = phaseWord(r.phase).toUpperCase();
+  row.appendChild(tag);
+  if (r.tid) {
+    // The row's one action: through to the account's own page, where everything
+    // shown here is set.
+    var link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'prop-row-link';
+    link.textContent = r.name;
+    if (r.name !== r.key) link.dataset.tip = r.key;
+    link.addEventListener('click', function () { openTerminalDetail(r.tid, 'account'); });
+    row.appendChild(link);
+  } else {
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = r.name;
+    if (r.name !== r.key) who.dataset.tip = r.key;
+    row.appendChild(who);
   }
-  var options = live.linkable.map(function (a) {
-    return {
-      label: a.name,
-      sub: a.name === a.key ? '' : a.key,
-      fn: function () { propLinkForm(c, a); }
-    };
-  });
-  pickModal('Link which account into ' + c.name + '?', options, 'search name, account id, server…');
-}
-
-function propLinkForm(c, a, act) {
-  var go = act || pactMessages;
-  api().prop_link_form(c.id, a.key).then(function (f) {
-    if (!f.ok) { toast(f.message, 'bad'); return; }
-    var body = document.createElement('div');
-    var said = document.createElement('p');
-    said.className = 'muted';
-    if (f.adopts) {
-      said.textContent = a.name + ' becomes the first stage, and its own '
-        + f.adopts + ' rule(s) and initial balance become the chain’s.';
-    } else if (f.inherits) {
-      said.textContent = a.name + ' becomes the current stage and reads the chain’s '
-        + f.inherits + ' rule(s) from now on.'
-        + (f.dormant ? ' Its own ' + f.dormant + ' rule(s) lie dormant while linked.' : '');
+  if (r.feePaid) {
+    var fee = document.createElement('span');
+    fee.className = 'muted small';
+    fee.textContent = money(r.feePaid) + ' fee';
+    row.appendChild(fee);
+  }
+  if (r.bin) {
+    row.appendChild(pill('BIN ‘' + r.bin.toUpperCase() + '’', r.binLive ? 'green' : 'muted'));
+  } else if (r.pool) {
+    var flagged = document.createElement('span');
+    flagged.className = 'muted small';
+    flagged.textContent = 'flagged for the rotation';
+    row.appendChild(flagged);
+  }
+  if (r.idleDays !== null && r.idleDays !== undefined) {
+    if (r.idleTier) {
+      row.appendChild(pill('IDLE ' + r.idleDays + 'D', r.idleTier));
     } else {
-      said.textContent = a.name + ' becomes the current stage. The chain has no rules '
-        + 'yet; set them on the Guards page and every stage after this reads them too.';
+      var ago = document.createElement('span');
+      ago.className = 'muted small';
+      ago.textContent = r.idleDays === 0 ? 'traded today' : 'last fill ' + r.idleDays + 'd ago';
+      row.appendChild(ago);
     }
-    body.appendChild(said);
-    var field = document.createElement('div');
-    field.className = 'field';
-    var label = document.createElement('label');
-    label.className = 'flabel';
-    label.setAttribute('for', 'pp-initial');
-    label.textContent = 'Initial balance, the account size (a funded stage may differ)';
-    var input = document.createElement('input');
-    input.id = 'pp-initial';
-    input.inputMode = 'decimal';
-    input.autocomplete = 'off';
-    input.value = f.initialBalance === null || f.initialBalance === undefined
-      ? '' : String(f.initialBalance);
-    field.appendChild(label);
-    field.appendChild(input);
-    body.appendChild(field);
-    // The one binning question, asked at designation: what the challenge cost is how
-    // the binner weighs the account. Blank leaves the chain's fee as it stands.
-    var feeField = document.createElement('div');
-    feeField.className = 'field';
-    var feeLabel = document.createElement('label');
-    feeLabel.className = 'flabel';
-    feeLabel.setAttribute('for', 'pp-fee');
-    feeLabel.textContent = 'Fee paid — what the challenge cost, how the rotation’s binner weighs it';
-    var feeInput = document.createElement('input');
-    feeInput.id = 'pp-fee';
-    feeInput.inputMode = 'decimal';
-    feeInput.autocomplete = 'off';
-    feeInput.placeholder = 'e.g. 540 — optional';
-    feeInput.value = f.feePaid === null || f.feePaid === undefined ? '' : String(f.feePaid);
-    feeField.appendChild(feeLabel);
-    feeField.appendChild(feeInput);
-    body.appendChild(feeField);
-    // Where this login sits in the firm's evaluation: the other binning fact. Preset
-    // to the chain's next step (phase 1 for a fresh chain), never guessed from
-    // live/demo — the picker is the person's word.
-    var phaseField = document.createElement('div');
-    phaseField.className = 'field';
-    var phaseLabel = document.createElement('label');
-    phaseLabel.className = 'flabel';
-    phaseLabel.textContent = 'Phase of this login — phase 2 and up ride the conservative bin';
-    phaseField.appendChild(phaseLabel);
-    var phaseDd = phaseSeg(f.phase);
-    phaseField.appendChild(phaseDd.el);
-    body.appendChild(phaseField);
-    var copyTick = null;
-    if (f.settingsOffer) {
-      var wrap = document.createElement('div');
-      wrap.className = 'tick-wrap';
-      copyTick = document.createElement('input');
-      copyTick.type = 'checkbox';
-      copyTick.id = 'pp-copy';
-      copyTick.checked = true;
-      var tl = document.createElement('label');
-      tl.className = 'flabel';
-      tl.setAttribute('for', 'pp-copy');
-      tl.textContent = 'Copy terminal settings from ' + f.settingsOffer.from + ' to '
-        + f.settingsOffer.to + ' (the broker’s own symbol fields stay put)';
-      wrap.appendChild(copyTick);
-      wrap.appendChild(tl);
-      body.appendChild(wrap);
-    }
-    showModal({
-      title: 'Link ' + a.name + ' into ' + c.name,
-      body: body,
-      confirm: 'Link as current stage',
-      onConfirm: function () {
-        go(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked),
-          feeInput.value, phaseDd.value()));
-      }
-    });
-  }, function () { toast('The engine did not answer; try again.', 'bad'); });
+  }
+  if (r.lineage.length) {
+    var trail = document.createElement('span');
+    trail.className = 'muted small';
+    trail.textContent = r.lineage.map(function (p) {
+      return '← ' + p.login + (p.phase ? ', ' + phaseWord(p.phase) : '') + ', closed';
+    }).join(' ');
+    row.appendChild(trail);
+  }
+  return row;
 }
 
 // --- the rotation page -----------------------------------------------------------------------
@@ -4493,7 +4201,7 @@ function binsSetupFlow() {
     var bits = [];
     if (a.name !== a.key) bits.push(a.key);
     if (a.stage) bits.push(phaseWord(a.stage));
-    else bits.push('not in a prop chain');
+    else bits.push('not marked a prop');
     bits.push(a.fee ? '$' + a.fee + ' fee' : 'no fee entered');
     if (a.pool) bits.push('joins the rotation');
     row.appendChild(cardLine('pick-sub muted', bits.join(' · ')));
@@ -5550,7 +5258,8 @@ function aact(promise) {
 }
 
 function aactMessages(promise) {
-  // Linking says several things, each its own toast — pactMessages' way, aimed here.
+  // A facts save says several things (marked, copied rules, copied settings), each
+  // its own toast — the settings save's way, aimed at this page's poll.
   promise.then(function (r) {
     if (r.messages) {
       r.messages.forEach(function (m) {
@@ -5564,12 +5273,6 @@ function aactMessages(promise) {
   }, function () {
     toast('The engine did not answer; try again.', 'bad');
   });
-}
-
-function hubAccount() {
-  // The account as the prop flows want it said: this terminal's, by its best name.
-  var live = AH.live;
-  return { key: live.key, name: live.accountName || live.key };
 }
 
 function hubBtn(label, fn, disabled) {
@@ -5608,75 +5311,165 @@ function renderAccountHub() {
   nameInput.disabled = readOnly;
   $('ah-name-save').disabled = readOnly;
 
-  renderHubProp(live, readOnly);
+  renderHubFacts(live, readOnly);
   renderHubRotation(live, readOnly);
   if (live.guards) renderHubGuards(live.guards, readOnly);
   else $('ah-g-initial').disabled = true;
 }
 
-function renderHubProp(live, readOnly) {
-  var box = $('ah-prop');
-  box.textContent = '';
-  var p = live.prop.linked;
-  if (p) {
-    var head = document.createElement('div');
-    head.className = 'ah-prop-head';
-    head.appendChild(cardLine('ah-prop-name', p.name));
-    head.appendChild(cardLine('small muted',
-      (p.current
-        ? phaseWord(p.phase) + ', reads the chain’s rules'
-        : 'a closed stage')
-      + ' · stage ' + p.stage + ' of ' + p.stages));
-    box.appendChild(head);
-    var bits = [p.feePaid ? '$' + p.feePaid + ' fee' : 'no fee entered'];
-    box.appendChild(cardLine('small muted', bits.join(' · ')));
-    var acts = document.createElement('div');
-    acts.className = 'ah-acts';
-    acts.appendChild(hubBtn('Details…', function () {
-      propDetailsFlow({ id: p.cid, name: p.name }, aact);
-    }, readOnly));
-    acts.appendChild(hubBtn('Unlink', function () {
-      propUnlinkFlow({ id: p.cid, name: p.name }, hubAccount(), aact);
-    }, readOnly));
-    box.appendChild(acts);
-    return;
-  }
-  box.appendChild(cardLine('muted', 'Not a prop account — its guard rules are its own.'));
-  var acts2 = document.createElement('div');
-  acts2.className = 'ah-acts';
-  acts2.appendChild(hubBtn('A prop account…', function () { hubPropNew(); }, readOnly));
-  if (live.prop.chains.length) {
-    acts2.appendChild(hubBtn('Next stage of…', function () { hubPropStage(); }, readOnly));
-  }
-  box.appendChild(acts2);
+// The merged card's pending edits: what the person picked but has not saved. Phase and
+// continues live here (buttons hold no typing); company and fee live in their inputs,
+// guarded by dirty flags so a poll redraw never refills over typing.
+var AHF = { key: null, phase: null, cont: undefined, contPicked: false,
+  companyDirty: false, feeDirty: false };
+
+function ahfReset(key) {
+  AHF.key = key;
+  AHF.phase = null;
+  AHF.cont = undefined;
+  AHF.contPicked = false;
+  AHF.companyDirty = false;
+  AHF.feeDirty = false;
+  var copyTick = $('ah-copy-settings');
+  if (copyTick) copyTick.checked = true;
 }
 
-function hubPropNew() {
-  // Designate this account a prop: a chain is made and the account linked as its first
-  // stage in one gesture — the link adopts the account's own rules and initial balance
-  // as the chain's, so nothing set here before is lost.
-  propNameModal('New prop account', '', 'Create it', function (name) {
-    api().prop_create(name).then(function (r) {
-      if (!r.ok) { toast(r.message, 'bad'); return; }
-      toast(r.message, 'ok');
-      propLinkForm({ id: r.id, name: name }, hubAccount(), aactMessages);
-    }, function () { toast('The engine did not answer; try again.', 'bad'); });
+function ahfCont(p) {
+  // The continues shown: the pick (an account), the clear (null), else what is saved.
+  if (AHF.cont !== undefined) return AHF.cont;
+  return p.continues;
+}
+
+function renderHubFacts(live, readOnly) {
+  var p = live.prop;
+  if (AHF.key !== live.key) ahfReset(live.key);
+  var tick = $('ah-isprop');
+  tick.checked = !!p.isProp;
+  tick.disabled = readOnly;
+  $('ah-facts-form').hidden = !p.isProp;
+  var kept = $('ah-kept');
+  kept.hidden = !(!p.isProp && p.kept);
+  if (!kept.hidden) {
+    var bits = [];
+    if (p.company) bits.push(p.company);
+    if (p.phase) bits.push(phaseWord(p.phase));
+    if (p.feePaid) bits.push(money(p.feePaid) + ' fee');
+    if (p.continues) bits.push('continues ' + p.continues.name);
+    $('ah-kept-said').textContent = 'Prop details kept — ' + bits.join(' · ')
+      + '. The binner ignores them while the switch is off.';
+    $('ah-forget').disabled = readOnly;
+  }
+  if (!p.isProp) return;
+  var company = $('ah-company');
+  if (!AHF.companyDirty && document.activeElement !== company) company.value = p.company || '';
+  company.disabled = readOnly;
+  var fee = $('ah-fee');
+  if (!AHF.feeDirty && document.activeElement !== fee) {
+    fee.value = p.feePaid === null || p.feePaid === undefined ? '' : String(p.feePaid);
+  }
+  fee.disabled = readOnly;
+  // The phase seg: four fixed choices flat, the armed one the choice — a pending pick
+  // beats the saved value until Save details lands it.
+  var chosen = AHF.phase !== null ? AHF.phase : String(p.phase || 1);
+  var seg = $('ah-phase');
+  seg.textContent = '';
+  var btns = [];
+  phaseChoices().forEach(function (c) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'row-btn' + (c[0] === chosen ? ' armed' : '');
+    b.textContent = c[1];
+    b.disabled = readOnly;
+    b.addEventListener('click', function () {
+      AHF.phase = c[0];
+      btns.forEach(function (x) { x.className = 'row-btn' + (x === b ? ' armed' : ''); });
+    });
+    btns.push(b);
+    seg.appendChild(b);
   });
+  var cont = ahfCont(p);
+  $('ah-cont').textContent = cont
+    ? cont.name + (cont.phase ? ' · ' + phaseWord(cont.phase) : '')
+    : 'None — pick the login this carries on from…';
+  $('ah-cont').disabled = readOnly;
+  $('ah-cont-clear').hidden = !cont;
+  $('ah-cont-clear').disabled = readOnly;
+  var note = $('ah-cont-note');
+  if (AHF.contPicked && cont) {
+    note.textContent = 'Saving copies ' + cont.name + '’s guard rules and initial '
+      + 'balance here once; they diverge freely after.';
+    note.className = 'field-note blue';
+  } else {
+    note.textContent = 'The login this one carries on from — optional. Lineage shows '
+      + 'on the Prop page.';
+    note.className = 'field-note muted';
+  }
+  $('ah-copy-wrap').hidden = !(AHF.contPicked && cont);
+  $('ah-copy-settings').disabled = readOnly;
+  $('ah-facts-save').disabled = readOnly;
 }
 
-function hubPropStage() {
-  // This login is the next stage of an existing chain: it inherits the chain's guard
-  // rules and initial balance from the moment it links — the inheritance the user asked
-  // to be able to take from this one page.
-  var options = AH.live.prop.chains.map(function (c) {
+function hubContPick() {
+  var live = AH.live;
+  if (!live || !live.key) return;
+  var options = live.prop.choices.map(function (a) {
     return {
-      label: c.name,
-      sub: c.stages + ' stage' + (c.stages === 1 ? '' : 's')
-        + (c.currentName ? ' · current: ' + c.currentName : ' · empty'),
-      fn: function () { propLinkForm({ id: c.cid, name: c.name }, hubAccount(), aactMessages); }
+      label: a.name,
+      sub: (a.key === a.name ? '' : a.key)
+        + (a.phase ? (a.key === a.name ? '' : ' · ') + phaseWord(a.phase) : ''),
+      fn: function () {
+        AHF.cont = a;
+        AHF.contPicked = true;
+        // Picking a predecessor presets the phase one past its own — only while the
+        // phase has not been touched; a person's pick is never overwritten.
+        if (AHF.phase === null && a.phase) AHF.phase = String(Math.min(4, a.phase + 1));
+        AH.drawn = '';
+        renderAccountHub();
+      }
     };
   });
-  pickModal('This account is the next stage of…', options, 'search the chains…');
+  if (!options.length) {
+    toast('No other account to pick: the copier only knows this one.', 'bad');
+    return;
+  }
+  pickModal('This account carries on from…', options, 'search name, account id, server…');
+}
+
+function hubFactsSave() {
+  var live = AH.live;
+  if (!live || !live.key) return;
+  var p = live.prop;
+  var cont = ahfCont(p);
+  var chosen = AHF.phase !== null ? AHF.phase : String(p.phase || 1);
+  var copyRules = !!(AHF.contPicked && cont);
+  aactMessages(api().prop_facts_save(live.key, true, $('ah-company').value,
+    $('ah-fee').value, chosen, cont ? cont.key : '', copyRules,
+    copyRules && $('ah-copy-settings').checked));
+  ahfReset(live.key);
+}
+
+function hubPropToggle() {
+  // The switch commits the designation on the spot, the stored details riding along
+  // untouched — off keeps them, exactly as the card then says.
+  var live = AH.live;
+  if (!live || !live.key) return;
+  var p = live.prop;
+  var on = $('ah-isprop').checked;
+  ahfReset(live.key);
+  aactMessages(api().prop_facts_save(live.key, on, p.company || '',
+    p.feePaid === null || p.feePaid === undefined ? '' : String(p.feePaid),
+    p.phase ? String(p.phase) : '', p.continues ? p.continues.key : '', false, false));
+}
+
+function hubForgetFlow() {
+  var live = AH.live;
+  if (!live || !live.key) return;
+  confirmModal('Forget the prop details?',
+    'Company, phase, fee and the carried-on-from link are cleared for '
+    + (live.accountName || live.key) + '. Guard rules are untouched — they are the '
+    + 'account’s own.',
+    'Forget them', true,
+    function () { aact(api().prop_forget(live.key)); });
 }
 
 function renderHubRotation(live, readOnly) {
@@ -5754,9 +5547,6 @@ function renderHubGuards(g, readOnly) {
   $('ah-g-templates').disabled = readOnly;
   $('ah-g-copy').disabled = readOnly;
   var notes = [];
-  if (g.prop) {
-    notes.push('these are prop account ‘' + g.prop.name + '’s rules, read by every linked stage');
-  }
   if (!g.enabled) notes.push('ALL OFF — every rule is ignored until All on is ticked again');
   if (!g.isSlave) {
     notes.push('not copying as a slave yet — the rules stay with the account and act from '
@@ -7082,7 +6872,6 @@ function wire() {
   });
 
   // --- prop accounts page ---
-  $('pp-new').addEventListener('click', propNewFlow);
 
   // --- rotation page ---
   $('bins-new').addEventListener('click', binsNewFlow);
@@ -7135,6 +6924,18 @@ function wire() {
     if (!AH.live || !AH.live.key) return;
     aact(api().rename_account(D.tid, $('ah-name').value));
   });
+  $('ah-isprop').addEventListener('change', hubPropToggle);
+  $('ah-facts-save').addEventListener('click', hubFactsSave);
+  $('ah-cont').addEventListener('click', hubContPick);
+  $('ah-cont-clear').addEventListener('click', function () {
+    AHF.cont = null;
+    AHF.contPicked = false;
+    AH.drawn = '';
+    renderAccountHub();
+  });
+  $('ah-forget').addEventListener('click', hubForgetFlow);
+  $('ah-company').addEventListener('input', function () { AHF.companyDirty = true; });
+  $('ah-fee').addEventListener('input', function () { AHF.feeDirty = true; });
   $('ah-g-all').addEventListener('change', function () {
     aact(api().guard_toggle_all(D.tid));
   });

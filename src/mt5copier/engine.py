@@ -69,7 +69,6 @@ from .paths import (
     mapping_db_path,
     virtual_book_path,
 )
-from .prop_accounts import PropStore
 from .protocol import (
     ACCOUNT_TRADE_MODE_DEMO,
     COPIER_MAGIC,
@@ -343,9 +342,6 @@ class Engine:
         """Per terminal: the symbol list, catalog and configured pair a reading was made
         from, then the asserted and stripping decorations read -- any input changing is a
         recompute."""
-        self._props = PropStore(shared_db)
-        """The prop account containers: a linked account reads its rules under its
-        container's identity."""
         self._bins = BinStore(shared_db)
         """The slave bins and their rotation: a slave whose account sits in a resting
         bin declines new trades pause-style (read per tick, stamp-cached)."""
@@ -361,7 +357,6 @@ class Engine:
             shared_db,
             self._calendar,
             self._catalog,
-            self._props,
         )
         """Each account's prop-firm rules and how they stand."""
         self._verdicts: dict[str, Verdict] = {}
