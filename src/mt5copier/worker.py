@@ -90,6 +90,13 @@ class _Session:
         self._deals_since: float | None = None
         self._deals_read_at = 0.0
         self._deals_balance: float | None = None
+        self._hist_last_trade: float | None = None
+        """The newest opening fill in the last ~30 days of this account's own history,
+        or None for none found -- the inactivity clock's true reading, manual trades
+        included. Meaningless until :attr:`_hist_ok`."""
+        self._hist_ok = False
+        self._hist_read_at = 0.0
+        self._hist_retry_at = 0.0
         self.watch: WatchCommand | None = None
         """The symbols to quote on every snapshot, as the supervisor last asked. Latest wins;
         set from the command loop, read by :meth:`poll`."""
@@ -629,6 +636,7 @@ class _Session:
         pending_orders = self._read_orders(offset)
         balance = getattr(account, "balance", None)
         self._refresh_deals(offset, balance, now=time.time())
+        self._refresh_history(offset, now=time.time())
 
         # A terminal can be reachable while its broker link is down; report that distinctly
         # rather than as a hard failure, because the process is healthy and will recover.
@@ -670,6 +678,8 @@ class _Session:
             server_offset_s=offset,
             deals=self._deals,
             deals_since=self._deals_since,
+            last_trade_at=self._hist_last_trade if self._hist_ok else None,
+            trades_checked=self._hist_ok,
             quotes=self._read_quotes(time.time()),
             symbols=symbols_once,
             error=None if broker_up else "terminal not connected to broker",
@@ -697,6 +707,32 @@ class _Session:
             self._deals = self._deals_since = None
             return
         self._deals, self._deals_since, self._deals_balance = deals, since, balance
+
+    def _refresh_history(self, offset: int | None, *, now: float) -> None:
+        """Once a day (and once per connection), read ~30 days of the account's own
+        history and keep the newest *opening fill*: the inactivity clock's true reading.
+
+        The account's history is the authority on activity -- a trade placed by hand in
+        the terminal resets the firm's clock just the same -- where the copier's own
+        record only knows the fills it placed itself. Opening fills only (a buy or sell
+        deal entering a position): closes, balance operations and credits move nothing,
+        so the reading stays no friendlier than the strictest firm's. A failed read
+        retries in a few minutes; thirty days of nothing is an honest None.
+        """
+        if offset is None or now < self._hist_retry_at:
+            return
+        if self._hist_ok and now - self._hist_read_at < _HISTORY_REFRESH_S:
+            return
+        deals = self._read_deals(now - _HISTORY_WINDOW_S, offset, now=now)
+        if deals is None:
+            self._hist_retry_at = now + _HISTORY_RETRY_S
+            return
+        self._hist_last_trade = max(
+            (d.time for d in deals if d.type in (0, 1) and d.entry == 0),
+            default=None,
+        )
+        self._hist_ok = True
+        self._hist_read_at = now
 
     def _read_deals(self, since: float, offset: int, *, now: float) -> tuple[Deal, ...] | None:
         """Deals from ``since`` (real UTC) to now, oldest first, or None if they could not be
@@ -846,6 +882,14 @@ class _Session:
 
 _DEALS_REFRESH_S = 5.0
 _DEALS_WINDOW_S = 50 * 3600.0
+_HISTORY_REFRESH_S = 24 * 3600.0
+"""How often the ~30-day history is re-read on a connection that stays up: once a day,
+the cadence the inactivity clock needs and no more."""
+_HISTORY_WINDOW_S = 30 * 86400.0
+"""How far the inactivity read looks back: the ~30 days every prop firm's rule spans.
+An account quiet longer than that reads as None, which the clock treats as unknown --
+never as fresher than what it already knows."""
+_HISTORY_RETRY_S = 600.0
 """How far back the deal history goes. A daily reset is at most a day ago; the rest is room for
 time zones and for a reset that falls just after a weekend's quiet."""
 
