@@ -1276,3 +1276,17 @@ ul.notes-lines {
 }
 .help-dl dt { font-weight: 600; }
 .help-dl dd { margin: 0; color: var(--muted); max-width: 76ch; }
+
+/* --- the terminal detail page's Account tab ------------------------------------------------ */
+#ah-none { max-width: 76ch; }
+#ah-owned { margin-bottom: 4px; }
+#ah-key { margin-bottom: 10px; }
+.ah-line { display: flex; gap: 8px; align-items: center; }
+.ah-line input { flex: 1 1 auto; min-width: 0; }
+.ah-prop-head { display: flex; flex-direction: column; gap: 2px; }
+.ah-prop-name { font-weight: 600; }
+.ah-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#ah-prop, #ah-rot { display: flex; flex-direction: column; gap: 8px; }
+#guard-toolbar2 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; }
+#guard-toolbar2 #ah-g-initial { width: 150px; }
+#guard-toolbar2 .panel-head { margin: 0; }

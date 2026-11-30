@@ -51,6 +51,7 @@ accounts, so going early takes an explicit confirm."""
 _CONFIG = "config"
 _ROTATION = "rotation"
 _PROPOSAL = "proposal"
+_POOL = "pool"
 """The fixed rows beside the bins. Bin ids are 8 hex characters, so none of these words
 can collide with one."""
 
@@ -106,6 +107,11 @@ class BinsDoc:
     """Phase 5: a resting account whose book is flat keeps no terminal running -- the
     engine stops its worker and spawns it again at wake or activation. Off restores
     always-on terminals."""
+    pool: frozenset[str] = frozenset()
+    """Accounts flagged "joins the rotation" from their own page before any bin holds
+    them: the setup flow pre-picks these, and the self-maintaining binner (phase B)
+    treats the flag as the membership consent. An account already in a bin is in the
+    rotation by that fact; the flag matters before and between bins."""
     proposal: dict[str, object] | None = None
     """The rebinner's pending diff, as saved -- raw and display-validated, because it is
     advice for a person and never read back into the algorithm."""
@@ -162,6 +168,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
     cooldown = COOLDOWN_DEFAULT
     dormancy = True
     rotation = Rotation()
+    pool: frozenset[str] = frozenset()
     proposal: dict[str, object] | None = None
     for key, row in rows.items():
         if not isinstance(key, str) or not isinstance(row, dict):
@@ -169,6 +176,11 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         if key == _PROPOSAL:
             if isinstance(row.get("moves"), list):
                 proposal = row
+            continue
+        if key == _POOL:
+            keys = row.get("keys")
+            if isinstance(keys, list):
+                pool = frozenset(k.strip() for k in keys if isinstance(k, str) and k.strip())
             continue
         if key == _CONFIG:
             days = row.get("period_days")
@@ -242,6 +254,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         stop_pct=stop_pct,
         cooldown_days=cooldown,
         dormancy=dormancy,
+        pool=pool,
         proposal=proposal,
     )
 
@@ -472,6 +485,23 @@ class BinStore:
             )
         self._stamp = None
         log.info("late anchor: %s at %.2f joins the live bin's aggregate", key, equity)
+        return None
+
+    def set_pool(self, key: str, on: bool) -> str | None:
+        """Flag one account as joining the rotation (or withdraw it), from its own page.
+        Idempotent; the flag is advice to the setup flow and the self-maintaining binner,
+        so no state beyond membership in the set is kept."""
+        key = key.strip()
+        if not key:
+            return "that is not an account"
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            have = key in doc.pool
+            if have == bool(on):
+                return None
+            keys = doc.pool | {key} if on else doc.pool - {key}
+            self._db.put("bins", _POOL, {"keys": sorted(keys)})
+        self._stamp = None
         return None
 
     def deactivate(self) -> str | None:

@@ -294,3 +294,33 @@ def test_two_windows_fold_into_each_other() -> None:
     assert bid in b.current().bins  # b re-reads on the store's stamp
     assert b.assign(A1, bid) is None
     assert a.current().bins[bid].members == (A1,)
+
+
+def test_the_pool_flag_is_idempotent_and_shared() -> None:
+    s = store()
+    assert s.current().pool == frozenset()
+    assert s.set_pool(A1, True) is None
+    assert s.set_pool(A1, True) is None, "already in: nothing to write"
+    assert s.set_pool(A2, True) is None
+    assert s.current().pool == {A1, A2}
+    assert s.set_pool(A1, False) is None
+    assert s.set_pool(A1, False) is None
+    assert s.current().pool == {A2}
+    assert s.set_pool("  ", True) is not None
+    other = BinStore()  # a second window reads the same flag
+    assert other.current().pool == {A2}
+
+
+def test_the_pool_survives_unrelated_writes() -> None:
+    s = store()
+    assert s.set_pool(A1, True) is None
+    assert s.set_period(5) is None
+    assert s.set_breakers(2.0, 1, True) is None
+    a, _ = s.create("Bin A")
+    assert a is not None
+    doc = s.current()
+    assert doc.pool == {A1}, "the flag rides its own row; nothing else touches it"
+    # Binning the flagged account does not clear the flag: it matters again the
+    # moment the account is unbinned.
+    assert s.assign(A1, a) is None
+    assert s.current().pool == {A1}

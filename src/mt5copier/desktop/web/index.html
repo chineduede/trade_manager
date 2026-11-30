@@ -637,6 +637,7 @@
 
       <div id="td-tabs" role="tablist" aria-label="Terminal detail">
         <button type="button" id="td-tab-overview" role="tab" aria-selected="true">Overview</button>
+        <button type="button" id="td-tab-account" role="tab" aria-selected="false">Account</button>
         <button type="button" id="td-tab-settings" role="tab" aria-selected="false">Settings</button>
       </div>
 
@@ -690,6 +691,69 @@
           <div class="panel-head"><h2 id="ov-ord-title">Resting orders</h2></div>
           <div class="table-scroll" id="ov-ord-scroll"><table class="ov-table" id="ov-ord-table"><thead></thead><tbody></tbody></table></div>
           <div id="ov-ord-note" class="red small" hidden>The resting orders could not be read.</div>
+        </section>
+      </div>
+
+      <!-- The Account tab: everything the ACCOUNT itself carries, set from this one page —
+           its name, its prop designation, its guard rules, its place in the rotation. The
+           Guards, Prop and Rotation pages stay the fleet-wide ledgers of the same facts.
+           Everything comes from account_hub_state in one call per poll. -->
+      <div id="td-account" hidden>
+        <div id="ah-none" class="muted" hidden>This terminal's account is not known yet — log it in once, and everything the account carries (name, prop designation, guard rules, rotation) is set here.</div>
+        <div id="ah-owned" class="field-note muted" hidden></div>
+        <div id="ah-grid" class="td-grid" hidden>
+          <section aria-label="Identity" class="panel cfg-card">
+            <div class="panel-head"><h2>Identity</h2></div>
+            <div id="ah-key" class="mono small muted"></div>
+            <div class="field">
+              <label for="ah-name" class="flabel">Account name</label>
+              <div class="ah-line">
+                <input id="ah-name" maxlength="32" autocomplete="off" spellcheck="false">
+                <button type="button" id="ah-name-save" class="plain-btn">Save</button>
+              </div>
+              <span class="field-note muted">The name follows the account to any terminal, in every profile.</span>
+            </div>
+          </section>
+          <section aria-label="Prop account" class="panel cfg-card">
+            <div class="panel-head"><h2>Prop account</h2></div>
+            <div id="ah-prop"></div>
+            <span class="field-note muted">A designation, not a guess — demo evaluations are props too; live vs demo is a different axis.</span>
+          </section>
+          <section aria-label="Rotation" class="panel cfg-card">
+            <div class="panel-head"><h2>Rotation</h2></div>
+            <div id="ah-rot"></div>
+          </section>
+        </div>
+
+        <section aria-label="Guard rules" class="panel" id="ah-guards-panel" hidden>
+          <div id="guard-toolbar2">
+            <div class="panel-head"><h2>Guard rules</h2></div>
+            <label for="ah-g-initial" class="flabel">Initial balance</label>
+            <input id="ah-g-initial" inputmode="decimal" autocomplete="off">
+            <span class="toolbar-space"></span>
+            <button type="button" id="ah-g-add" class="primary-btn">Add a rule</button>
+            <button type="button" id="ah-g-templates" class="plain-btn">Templates</button>
+            <button type="button" id="ah-g-copy" class="plain-btn">Copy from</button>
+            <span class="tick-wrap">
+              <input id="ah-g-all" type="checkbox">
+              <label for="ah-g-all" class="flabel">All on</label>
+            </span>
+          </div>
+          <div id="ah-g-note" class="field-note muted" hidden></div>
+          <div class="table-scroll">
+            <div role="table" aria-label="Guard rules" id="ah-g-table">
+              <div role="row" class="grule-head">
+                <span role="columnheader">RULE</span>
+                <span role="columnheader">LIMIT RIGHT NOW</span>
+                <span role="columnheader">USED</span>
+                <span role="columnheader">IF EXCEEDED</span>
+                <span role="columnheader">LAST ACTED</span>
+              </div>
+              <div id="ah-g-rows"></div>
+            </div>
+          </div>
+          <div id="ah-g-empty" class="muted" hidden>No rules yet — Add a rule, apply a template, or copy another account's.</div>
+          <div class="field-note muted">Click a rule to change it. The Guards page shows the same rules across every account.</div>
         </section>
       </div>
 
