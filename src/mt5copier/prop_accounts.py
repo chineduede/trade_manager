@@ -27,7 +27,6 @@ from __future__ import annotations
 import sqlite3
 import uuid
 from dataclasses import dataclass, replace
-from datetime import date
 
 from . import shared_db
 from .logging_setup import get_logger
@@ -43,6 +42,9 @@ NAME_MAX = 32
 """As long as an account's friendly name may be, for the same reason: it is shown in the
 same narrow places."""
 
+PHASE_FUNDED = 4
+"""The phase value that means funded: the enum runs phase 1, 2, 3, then funded."""
+
 
 @dataclass(frozen=True, slots=True)
 class Container:
@@ -54,15 +56,23 @@ class Container:
     """What the challenge cost, once per container -- the sunk value bin rotation weighs
     an account by. The firm hands later stages out for passing, so the fee never moves
     with the chain."""
-    min_days: int | None = None
-    """The firm's minimum trading days for the current stage, when tracked here -- what
-    rotation scheduling checks against, nothing enforces."""
-    deadline: str | None = None
-    """The current stage's deadline as ``YYYY-MM-DD``, when the firm sets one."""
+    phase: int | None = None
+    """Where the current stage sits in the firm's evaluation: 1-3 are phases, 4 is
+    funded. Entered, never guessed -- a phase-2 login may be the first and only stage
+    the app ever sees, so the chain position cannot be trusted to say it. None falls
+    back to the chain position, capped at funded."""
 
     @property
     def current(self) -> str | None:
         return self.stages[-1] if self.stages else None
+
+    @property
+    def effective_phase(self) -> int:
+        """What binning reads: the entered phase, else the chain position (right for a
+        chain the app watched grow stage by stage), capped at funded."""
+        if self.phase is not None:
+            return self.phase
+        return min(PHASE_FUNDED, max(1, len(self.stages)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,28 +124,18 @@ def _parse(raw: object) -> PropDoc:
         # The details are each taken or dropped alone: a malformed fee from another
         # version never costs the chain itself.
         fee = entry.get("fee_paid")
-        days = entry.get("min_days")
-        when = entry.get("deadline")
+        phase = entry.get("phase")
         containers[cid] = Container(
             name=name.strip(),
             stages=kept,
             fee_paid=float(fee)
             if isinstance(fee, int | float) and not isinstance(fee, bool) and fee >= 0
             else None,
-            min_days=days
-            if isinstance(days, int) and not isinstance(days, bool) and days >= 0
+            phase=phase
+            if isinstance(phase, int) and not isinstance(phase, bool) and 1 <= phase <= PHASE_FUNDED
             else None,
-            deadline=when if isinstance(when, str) and _valid_date(when) else None,
         )
     return PropDoc(containers=containers)
-
-
-def _valid_date(text: str) -> bool:
-    try:
-        date.fromisoformat(text)
-    except ValueError:
-        return False
-    return True
 
 
 def check_name(name: str, doc: PropDoc, but: str | None = None) -> str | None:
@@ -189,10 +189,8 @@ class PropStore:
         row: dict[str, object] = {"name": c.name, "stages": list(c.stages)}
         if c.fee_paid is not None:
             row["fee_paid"] = c.fee_paid
-        if c.min_days is not None:
-            row["min_days"] = c.min_days
-        if c.deadline is not None:
-            row["deadline"] = c.deadline
+        if c.phase is not None:
+            row["phase"] = c.phase
         return row
 
     def create(self, name: str) -> tuple[str | None, str | None]:
@@ -223,11 +221,13 @@ class PropStore:
         self._stamp = None
         return None
 
-    def set_details(
-        self, cid: str, fee_paid: float | None, min_days: int | None, deadline: str | None
-    ) -> str | None:
-        """The container's own facts beside the chain: what the challenge cost, the firm's
-        minimum trading days, the stage's deadline. All optional; None clears a value."""
+    def set_details(self, cid: str, fee_paid: float | None, phase: int | None) -> str | None:
+        """The container's own facts beside the chain, exactly the two the rotation's
+        binner reads: what the challenge cost, and where the current stage sits (1-3,
+        4 = funded). None clears a value -- a cleared phase falls back to the chain
+        position."""
+        if phase is not None and not (1 <= phase <= PHASE_FUNDED):
+            return "the phase is 1 to 3, or 4 for funded"
         with self._db.change(shared_db.PROPS):
             doc = self._read()
             c = doc.containers.get(cid)
@@ -236,7 +236,7 @@ class PropStore:
             self._db.put(
                 "prop_containers",
                 cid,
-                self._row(replace(c, fee_paid=fee_paid, min_days=min_days, deadline=deadline)),
+                self._row(replace(c, fee_paid=fee_paid, phase=phase)),
             )
         self._stamp = None
         return None

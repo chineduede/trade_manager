@@ -141,27 +141,28 @@ def test_details_save_read_back_and_clear() -> None:
     s = store()
     cid, _ = s.create("FTMO 200k")
     assert cid is not None
-    assert s.set_details(cid, 540.0, 4, "2026-12-31") is None
+    assert s.set_details(cid, 540.0, 2) is None
     c = s.current().containers[cid]
-    assert (c.fee_paid, c.min_days, c.deadline) == (540.0, 4, "2026-12-31")
-    assert s.set_details(cid, None, None, None) is None
+    assert (c.fee_paid, c.phase) == (540.0, 2)
+    assert s.set_details(cid, None, None) is None
     c = s.current().containers[cid]
-    assert (c.fee_paid, c.min_days, c.deadline) == (None, None, None)
-    assert s.set_details("nope", 1.0, None, None) == "that prop account is gone"
+    assert (c.fee_paid, c.phase) == (None, None)
+    assert s.set_details("nope", 1.0, None) == "that prop account is gone"
+    assert s.set_details(cid, None, 7) == "the phase is 1 to 3, or 4 for funded"
 
 
 def test_details_survive_rename_link_and_unlink() -> None:
     s = store()
     cid, _ = s.create("Maven 50k")
     assert cid is not None
-    assert s.set_details(cid, 240.0, 3, "2027-01-15") is None
+    assert s.set_details(cid, 240.0, 3) is None
     s.link(cid, STAGE1)
     s.link(cid, STAGE2)
     s.rename(cid, "Maven 50k live")
     s.unlink(cid, STAGE1)
     c = s.current().containers[cid]
     assert c.stages == (STAGE2,)
-    assert (c.fee_paid, c.min_days, c.deadline) == (240.0, 3, "2027-01-15")
+    assert (c.fee_paid, c.phase) == (240.0, 3)
 
 
 def test_malformed_details_drop_alone() -> None:
@@ -174,13 +175,30 @@ def test_malformed_details_drop_alone() -> None:
                 "name": "Junk details",
                 "stages": [STAGE1],
                 "fee_paid": "lots",
-                "min_days": True,
-                "deadline": "soon",
+                "phase": True,
             },
         )
     c = store().current().containers["cafe0001"]
     assert c.stages == (STAGE1,), "the chain itself is kept"
-    assert (c.fee_paid, c.min_days, c.deadline) == (None, None, None)
+    assert (c.fee_paid, c.phase) == (None, None)
+
+
+def test_effective_phase_entered_beats_chain_position() -> None:
+    """The entered phase is the word; unsaid, the chain position stands in, capped
+    at funded -- and a phase-2 login linked as a chain's first stage no longer reads
+    as phase 1."""
+    s = store()
+    cid, _ = s.create("Entered")
+    assert cid is not None
+    s.link(cid, STAGE1)
+    assert s.current().containers[cid].effective_phase == 1  # one stage, nothing said
+    assert s.set_details(cid, None, 2) is None
+    assert s.current().containers[cid].effective_phase == 2  # the word wins
+    cid2, _ = s.create("Grown")
+    assert cid2 is not None
+    for key in ("a@x", "b@x", "c@x", "d@x", "e@x"):
+        s.link(cid2, key)
+    assert s.current().containers[cid2].effective_phase == 4  # capped at funded
 
 
 def test_check_name_is_the_one_rulebook() -> None:

@@ -3582,6 +3582,15 @@ function makeChoiceDropdown(field, onChange) {
 // + guards.json, both shared stores); this page asks and draws.
 var PA = { live: null, drawn: '' };
 
+function phaseWord(p) {
+  // The one spelling of the evaluation ladder: 1-3 are phases, 4 is funded.
+  return p >= 4 ? 'funded' : 'phase ' + p;
+}
+
+function phaseChoices() {
+  return [['1', 'Phase 1'], ['2', 'Phase 2'], ['3', 'Phase 3'], ['4', 'Funded']];
+}
+
 var pollProp = statePoll('prop', 1000, function () {
   return api().prop_state();
 }, PA, function () { renderProp(); });
@@ -3639,8 +3648,7 @@ function propCard(c) {
   var bits = [c.rules + ' rule' + (c.rules === 1 ? '' : 's')];
   if (c.initialBalance) bits.push('initial balance ' + money(c.initialBalance));
   if (c.feePaid) bits.push('fee ' + money(c.feePaid));
-  if (c.minDays) bits.push('min ' + c.minDays + ' trading day' + (c.minDays === 1 ? '' : 's'));
-  if (c.deadline) bits.push('by ' + c.deadline);
+  if (c.phase) bits.push(phaseWord(c.phase));
   if (!c.enabled && c.rules) bits.push('ALL OFF');
   sub.textContent = bits.join(' · ');
   head.appendChild(sub);
@@ -3767,8 +3775,9 @@ function propDetailsFlow(c, act) {
     var body = document.createElement('div');
     var note = document.createElement('p');
     note.className = 'muted';
-    note.textContent = 'The chain’s own facts, all optional. The fee is what the challenge '
-      + 'cost — what the account is worth protecting. Clear a box to forget its value.';
+    note.textContent = 'The two facts the rotation’s binner reads. The fee is what the '
+      + 'challenge cost — what the account is worth protecting; clear it to forget. The '
+      + 'phase is where the current login sits — phase 2 and up ride the conservative bin.';
     body.appendChild(note);
     function field(id, label, value, placeholder) {
       var wrap = document.createElement('div');
@@ -3788,14 +3797,24 @@ function propDetailsFlow(c, act) {
       return input;
     }
     var fee = field('pd-fee', 'Fee paid', f.feePaid, 'e.g. 540');
-    var days = field('pd-days', 'Min trading days (current stage)', f.minDays, 'e.g. 4');
-    var dl = field('pd-deadline', 'Deadline (current stage)', f.deadline, 'YYYY-MM-DD');
+    var phaseWrap = document.createElement('div');
+    phaseWrap.className = 'field';
+    var phaseLabel = document.createElement('label');
+    phaseLabel.className = 'flabel';
+    phaseLabel.textContent = 'Phase (current stage)';
+    phaseWrap.appendChild(phaseLabel);
+    var dd = makeChoiceDropdown(
+      { value: String(f.phase || 1), choices: phaseChoices() },
+      function () {}
+    );
+    phaseWrap.appendChild(dd.el);
+    body.appendChild(phaseWrap);
     showModal({
       title: c.name + ' — details',
       body: body,
       confirm: 'Save details',
       onConfirm: function () {
-        go(api().prop_set_details(c.id, fee.value, days.value, dl.value));
+        go(api().prop_set_details(c.id, fee.value, dd.value()));
       }
     });
     fee.focus();
@@ -3905,6 +3924,21 @@ function propLinkForm(c, a, act) {
     feeField.appendChild(feeLabel);
     feeField.appendChild(feeInput);
     body.appendChild(feeField);
+    // Where this login sits in the firm's evaluation: the other binning fact. Preset
+    // to the chain's next step (phase 1 for a fresh chain), never guessed from
+    // live/demo — the picker is the person's word.
+    var phaseField = document.createElement('div');
+    phaseField.className = 'field';
+    var phaseLabel = document.createElement('label');
+    phaseLabel.className = 'flabel';
+    phaseLabel.textContent = 'Phase of this login — phase 2 and up ride the conservative bin';
+    phaseField.appendChild(phaseLabel);
+    var phaseDd = makeChoiceDropdown(
+      { value: String(f.phase || 1), choices: phaseChoices() },
+      function () {}
+    );
+    phaseField.appendChild(phaseDd.el);
+    body.appendChild(phaseField);
     var copyTick = null;
     if (f.settingsOffer) {
       var wrap = document.createElement('div');
@@ -3928,7 +3962,7 @@ function propLinkForm(c, a, act) {
       confirm: 'Link as current stage',
       onConfirm: function () {
         go(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked),
-          feeInput.value));
+          feeInput.value, phaseDd.value()));
       }
     });
   }, function () { toast('The engine did not answer; try again.', 'bad'); });
@@ -4420,10 +4454,10 @@ function binsSetupFlow() {
   var note = document.createElement('p');
   note.className = 'muted';
   note.textContent = 'These accounts join the rotation; untick any that should keep '
-    + 'trading on every signal. Phase comes from the account’s prop designation (a login '
-    + 'linked as a later stage of a chain reads as phase 2 or funded, and gets the '
-    + 'conservative bin) and the challenge cost from its Details… — fill those in first '
-    + 'for accurate grouping. Nothing trades until you activate a bin.'
+    + 'trading on every signal. Phase and challenge cost come from the account’s prop '
+    + 'designation — asked when linking, editable under Details… — and phase 2 and up '
+    + 'get the conservative bin. Fill those in first for accurate grouping. Nothing '
+    + 'trades until you activate a bin.'
     + (flagged ? ' Accounts flagged “joins the rotation” on their page are pre-picked.' : '');
   body.appendChild(note);
   var list = document.createElement('div');
@@ -4442,7 +4476,7 @@ function binsSetupFlow() {
     row.appendChild(cardLine('pick-label', a.name));
     var bits = [];
     if (a.name !== a.key) bits.push(a.key);
-    if (a.stage) bits.push(a.stage >= 3 ? 'funded' : 'phase ' + a.stage);
+    if (a.stage) bits.push(phaseWord(a.stage));
     else bits.push('not in a prop chain');
     bits.push(a.fee ? '$' + a.fee + ' fee' : 'no fee entered');
     if (a.pool) bits.push('joins the rotation');
@@ -5572,14 +5606,13 @@ function renderHubProp(live, readOnly) {
     var head = document.createElement('div');
     head.className = 'ah-prop-head';
     head.appendChild(cardLine('ah-prop-name', p.name));
-    head.appendChild(cardLine('small muted', 'stage ' + p.stage + ' of ' + p.stages
-      + (p.current
-        ? (p.stage >= 3 ? ' — funded' : ' — phase ' + p.stage) + ', reads the chain’s rules'
-        : ' (a closed stage)')));
+    head.appendChild(cardLine('small muted',
+      (p.current
+        ? phaseWord(p.phase) + ', reads the chain’s rules'
+        : 'a closed stage')
+      + ' · stage ' + p.stage + ' of ' + p.stages));
     box.appendChild(head);
     var bits = [p.feePaid ? '$' + p.feePaid + ' fee' : 'no fee entered'];
-    if (p.minDays) bits.push(p.minDays + ' min days');
-    if (p.deadline) bits.push('due ' + p.deadline);
     box.appendChild(cardLine('small muted', bits.join(' · ')));
     var acts = document.createElement('div');
     acts.className = 'ah-acts';

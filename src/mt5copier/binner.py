@@ -45,10 +45,11 @@ IDLE_BUDGET = 25
 """Days of idleness an account may reach before its bin's turn, with margin under the
 firms' ~30-day rule; past it the ordering flags the account loudly."""
 
-STAGE_MULT = {1: 1.0, 2: 2.5}
+STAGE_MULT = {1: 1.0, 2: 2.5, 3: 4.0}
 STAGE_MULT_FUNDED = 6.0
-"""How much more a later stage is worth than the fee that bought it: a funded account
-embodies two passed evaluations."""
+"""How much more a later phase is worth than the fee that bought it: each passed
+evaluation compounds what failing the account would burn, and a funded account (4+)
+embodies the whole run."""
 
 
 def stage_mult(stage: int) -> float:
@@ -64,7 +65,8 @@ class AccountFacts:
     firm: str
     """The anti-affinity identity -- derived from the broker server's name upstream."""
     stage: int
-    """1 = phase 1, 2 = phase 2, 3+ = funded. Phase 2 and up want the conservative bin."""
+    """The entered phase: 1-3 are evaluation phases, 4+ is funded. Phase 2 and up want
+    the conservative bin."""
     value: float
     """fee_paid x stage multiplier: what failing this account would burn."""
     risk_limit: float | None = None

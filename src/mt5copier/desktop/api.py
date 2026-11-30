@@ -18,7 +18,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from .. import (
@@ -79,7 +78,7 @@ from ..logging_setup import get_logger
 from ..news import HIGH, MEDIUM, symbol_currencies
 from ..paths import active_profile, is_frozen, log_dir
 from ..presentation import read_log_tail, row_info, slave_badge
-from ..prop_accounts import PROP_PREFIX, PropStore
+from ..prop_accounts import PHASE_FUNDED, PROP_PREFIX, PropStore
 from ..protocol import (
     ACCOUNT_TRADE_MODE_DEMO,
     CHART_TIMEFRAMES,
@@ -2161,8 +2160,7 @@ class DesktopApi:
                 "stages": len(c.stages),
                 "current": c.current == key,
                 "feePaid": c.fee_paid,
-                "minDays": c.min_days,
-                "deadline": c.deadline,
+                "phase": c.effective_phase,
             }
         chains = [
             {
@@ -2241,8 +2239,7 @@ class DesktopApi:
                     "enabled": guards.enabled,
                     "initialBalance": guards.initial_balance,
                     "feePaid": c.fee_paid,
-                    "minDays": c.min_days,
-                    "deadline": c.deadline,
+                    "phase": c.effective_phase,
                     "stages": stages,
                 }
             )
@@ -2295,16 +2292,13 @@ class DesktopApi:
         return {
             "ok": True,
             "feePaid": c.fee_paid,
-            "minDays": c.min_days,
-            "deadline": c.deadline,
+            "phase": c.effective_phase,
         }
 
-    def prop_set_details(
-        self, cid: str, fee_text: str, days_text: str, deadline_text: str
-    ) -> dict[str, Any]:
-        """The Details dialog's save. Every field is optional and arrives as typed:
-        empty clears a value, the fee is money (commas fine), the days a whole number,
-        the deadline a date."""
+    def prop_set_details(self, cid: str, fee_text: str, phase_text: str) -> dict[str, Any]:
+        """The Details dialog's save: exactly the two facts the rotation's binner reads.
+        The fee arrives as typed (commas fine, empty clears); the phase as '1'..'4'
+        (4 = funded), empty falling back to the chain position."""
         fee_said = str(fee_text or "").replace(",", "").replace(" ", "").strip()
         fee: float | None = None
         if fee_said:
@@ -2314,19 +2308,13 @@ class DesktopApi:
                 return _no(f"{fee_said!r} is not a number")
             if fee < 0:
                 return _no("the fee cannot be negative")
-        days_said = str(days_text or "").strip()
-        days: int | None = None
-        if days_said:
-            if not days_said.isdigit():
-                return _no(f"{days_said!r} is not a whole number of days")
-            days = int(days_said)
-        deadline = str(deadline_text or "").strip() or None
-        if deadline is not None:
-            try:
-                date.fromisoformat(deadline)
-            except ValueError:
-                return _no("the deadline reads as YYYY-MM-DD")
-        why = self._prop_store.set_details(str(cid), fee, days, deadline)
+        phase_said = str(phase_text or "").strip()
+        phase: int | None = None
+        if phase_said:
+            if not phase_said.isdigit():
+                return _no("the phase is 1 to 3, or funded")
+            phase = int(phase_said)
+        why = self._prop_store.set_details(str(cid), fee, phase)
         return _no(why) if why else _ok("details saved")
 
     def prop_link_form(self, cid: str, key: str) -> dict[str, Any]:
@@ -2357,6 +2345,9 @@ class DesktopApi:
             "dormant": len(own.rules) if (own.rules and not adopts) else 0,
             "initialBalance": balance,
             "feePaid": c.fee_paid,
+            # The phase the picker opens on: a fresh chain starts at phase 1; a new
+            # stage into a standing chain is usually the next phase up.
+            "phase": 1 if not c.stages else min(PHASE_FUNDED, c.effective_phase + 1),
             "settingsOffer": offer,
         }
 
@@ -2378,7 +2369,13 @@ class DesktopApi:
         }
 
     def prop_link(
-        self, cid: str, key: str, initial_text: str, copy_settings: bool, fee_text: str = ""
+        self,
+        cid: str,
+        key: str,
+        initial_text: str,
+        copy_settings: bool,
+        fee_text: str = "",
+        phase_text: str = "",
     ) -> dict[str, Any]:
         """Link an account as the container's current stage. A first link into an empty
         container adopts the account's own rules and initial balance as the container's --
@@ -2408,6 +2405,12 @@ class DesktopApi:
                 return _no(f"{fee_said!r} is not a number")
             if fee < 0:
                 return _no("the fee cannot be negative")
+        phase_said = str(phase_text or "").strip()
+        phase: int | None = None
+        if phase_said:
+            if not phase_said.isdigit() or not (1 <= int(phase_said) <= PHASE_FUNDED):
+                return _no("the phase is 1 to 3, or funded")
+            phase = int(phase_said)
         doc = self._prop_store.current()
         c = doc.containers.get(cid)
         if c is None:
@@ -2461,13 +2464,20 @@ class DesktopApi:
             save_why = self._save_guards(rkey, guards)
             if save_why is not None:
                 messages.append({"text": save_why, "tone": "bad"})
-        if fee is not None and fee != c.fee_paid:
-            # A blank box leaves the fee as it stands (unlike Details, where blank
+        new_fee = fee if fee is not None else c.fee_paid
+        new_phase = phase if phase is not None else c.phase
+        if (new_fee, new_phase) != (c.fee_paid, c.phase):
+            # A blank box leaves the standing fact alone (unlike Details, where blank
             # clears): the dialog asks, it does not audit.
-            if self._prop_store.set_details(cid, fee, c.min_days, c.deadline) is None:
+            if self._prop_store.set_details(cid, new_fee, new_phase) is None:
+                bits = []
+                if new_fee != c.fee_paid and new_fee is not None:
+                    bits.append(f"fee {money(new_fee)}")
+                if new_phase != c.phase and new_phase is not None:
+                    bits.append("funded" if new_phase >= PHASE_FUNDED else f"phase {new_phase}")
                 messages.append(
                     {
-                        "text": f"Fee {money(fee)} noted — the binner weighs the account by it.",
+                        "text": f"Noted {' · '.join(bits)} — how the binner weighs the account.",
                         "tone": "",
                     }
                 )
@@ -2570,7 +2580,13 @@ class DesktopApi:
         fee: float | None = None
         if found is not None:
             _, c = found
-            stage = c.stages.index(key) + 1
+            # The current stage reads the chain's entered phase (1-3, 4 = funded);
+            # a closed stage keeps its chain position, capped at funded.
+            stage = (
+                c.effective_phase
+                if c.current == key
+                else min(PHASE_FUNDED, c.stages.index(key) + 1)
+            )
             fee = c.fee_paid
         guards = self._guards_doc.for_account(prop.rules_key(key))
         initial = guards.initial_balance
@@ -2704,7 +2720,11 @@ class DesktopApi:
             fee = None
             if found is not None:
                 _, c = found
-                stage = c.stages.index(akey) + 1
+                stage = (
+                    c.effective_phase
+                    if c.current == akey
+                    else min(PHASE_FUNDED, c.stages.index(akey) + 1)
+                )
                 fee = c.fee_paid
             server = akey.split("@", 1)[1] if "@" in akey else ""
             binnable.append(

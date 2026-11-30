@@ -28,10 +28,11 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " clock, and at startup a toast names any account idle 24 days or more. Only a"
             " real fill resets the clock — a pending order that merely rests does not —"
             " so the count is never friendlier than the firm's.",
-            "A prop account can carry its own facts now: what the challenge cost, the"
-            " firm's minimum trading days and the stage's deadline, under the new Details…"
-            " button on the chain's card. All optional — they inform planning readouts and"
-            " nothing enforces them.",
+            "A prop account carries exactly the two facts the rotation's binner reads:"
+            " what the challenge cost, and which phase the current login is in — phase 1"
+            " to 3, or funded. Both are asked when designating and editable under the"
+            " chain's Details… button; the phase is always your word, never guessed from"
+            " live/demo or from how many stages the app happened to see.",
             "Bin rotation, the manual half. The new Rotation page groups slave accounts"
             " into bins and makes one bin live at a time: a resting bin's accounts take no"
             " new trades — copies they hold stay managed to their natural close, so a"
@@ -41,7 +42,7 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " says so when it is not. Accounts in no bin, and everything while no bin is"
             " live, trade exactly as before. Bins reach every profile, like guards.",
             "The rotation also advises. Recompute bins weighs each account — what the"
-            " challenge cost, its stage, its firm, its daily-loss limit, how deep in"
+            " challenge cost, its phase, its firm, its daily-loss limit, how deep in"
             " drawdown it sits — and proposes the quietest set of moves that keeps"
             " phase-2 and funded accounts in the conservative bin, same-firm accounts"
             " apart (a firm outgrowing the bins is allowed and said out loud), and the"
@@ -83,8 +84,8 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " chain, or the next stage of an existing one, which hands it the chain's"
             " guard rules and initial balance on the spot — edit its guard rules in the"
             " same table the Guards page shows, and flag it as joining the rotation, all"
-            " without leaving the page. Designating asks the one binning question — the"
-            " challenge fee — right in the dialog, and the initial balance sits once on"
+            " without leaving the page. Designating asks the two binning questions — the"
+            " challenge fee and the phase — right in the dialog, and the initial balance sits once on"
             " the page: one value the guard rules measure from and the prop chain reads"
             " for every stage. The designation is yours, never guessed: live"
             " and demo say nothing about prop-ness, because demo evaluations are props"
