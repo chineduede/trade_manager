@@ -1008,9 +1008,9 @@ input[type="range"]:focus-visible { outline: 2px solid var(--blue); outline-offs
   padding: 22px;
   display: flex; flex-direction: column; gap: 14px;
 }
-/* A modal carrying a picking list is a reading surface, not a confirm: it gets room
-   to breathe instead of a long scroll in a narrow column. */
-#modal:has(.pick-list) { width: 720px; }
+/* A modal carrying a picking list or the release notes is a reading surface, not a
+   confirm: it gets room to breathe instead of a long scroll in a narrow column. */
+#modal:has(.pick-list), #modal:has(.notes-ver) { width: 720px; }
 #modal h2 { margin: 0; font-size: 17px; }
 #modal-body p { margin: 0 0 10px 0; color: var(--muted); font-size: 13.5px; }
 .modal-sub { font-weight: 600; margin-top: 8px; }
