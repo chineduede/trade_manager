@@ -198,7 +198,11 @@ def test_cards_come_newest_first_across_the_slaves(tmp_path: Path) -> None:
         "closed",
     ]
     first = closed["steps"][0]
-    assert first["when"] == time.strftime("%H:%M:%S", time.localtime(now - 1000))
+    # Mirrors the page's day rule: run within 1000 s of midnight, the step crossed into
+    # yesterday and wears the dated clock.
+    opened_at = time.localtime(now - 1000)
+    same_day = opened_at[:3] == time.localtime(now)[:3]
+    assert first["when"] == time.strftime("%H:%M:%S" if same_day else "%d %b %H:%M", opened_at)
     assert first["master"] == "master 1 lots at 60,000"
     assert first["tone"] == ""
     # The copier's own step reads as a note, the TUI history page's blue.
