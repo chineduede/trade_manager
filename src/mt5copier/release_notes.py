@@ -58,6 +58,17 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " handing a fresh set of accounts to the same week takes an explicit"
             " are-you-sure. Both knobs live behind the Stop button on the Rotation page;"
             " 0 switches the stop off, and activation itself stays your click, always.",
+            "A resting bin keeps no terminals running. Once a resting account's book is"
+            " flat there is nothing to manage, so its terminal is closed — fifteen"
+            " accounts no longer means fifteen MT5 windows eating memory for one bin's"
+            " trading — and the app starts faster too, spawning only the live bin and"
+            " unbinned accounts. Role, settings and ownership all stay. Activating a"
+            " sleeping bin starts its terminals first and goes live when they connect"
+            " (a minute or two, with fresh equity anchors; a terminal that will not"
+            " connect is named and joins when it does), and a Wake button starts a"
+            " resting bin's terminals any time — to check a login mid-rest — until the"
+            " next handover. The checkbox lives in the circuit-breaker dialog; off"
+            " keeps every terminal always-on, exactly as before.",
         ),
     ),
     (

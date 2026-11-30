@@ -42,6 +42,7 @@ from ..config import (
     NoStopPolicy,
     Role,
     SizingMode,
+    TerminalClosing,
     TerminalConfig,
     account_key,
     record_login,
@@ -138,6 +139,10 @@ IDLE_RED_DAYS = 27
 
 IDLE_WARN_DAYS = 24
 """Days without a fill at which the startup warning names the account out loud."""
+
+_WAKE_GRACE_S = 120.0
+"""How long a two-phase activation waits for a waking bin's terminals before going
+live with whoever connected; a straggler is named and anchored on first sight."""
 
 _ORDER_TYPES: dict[tuple[str, str], OrderType] = {
     ("buy", "limit"): OrderType.BUY_LIMIT,
@@ -2424,13 +2429,17 @@ class DesktopApi:
 
     # --- the rotation page ------------------------------------------------------------------
 
-    def _bin_open_count(self, b: bins_mod.Bin) -> tuple[int, list[str]]:
+    def _bin_open_count(self, b: bins_mod.Bin, dormant: set[str]) -> tuple[int, list[str]]:
         """What the flat check can see on a bin's members: open positions plus resting
         orders across every member with a readable book, and the members whose book is
-        not readable right now (no connected terminal, or a failed read)."""
+        not readable right now (no connected terminal, or a failed read). A dormant
+        member answers from the record instead: its terminal is closed *because* it
+        was seen flat, and resting keeps flatness monotonic."""
         total = 0
         unknown: list[str] = []
         for key in b.members:
+            if key in dormant:
+                continue
             view = self._view_of_account(key)
             snap = view.snapshot if view is not None else None
             if snap is None:
@@ -2512,6 +2521,7 @@ class DesktopApi:
         now = time.time()
         rot = doc.rotation
         anchors = dict(rot.start_equity)
+        dormant = self._engine.dormant_accounts()
         binned = {k for b in doc.bins.values() for k in b.members}
         rows = []
         for bid, b in sorted(doc.bins.items(), key=lambda kv: kv[1].name.casefold()):
@@ -2536,6 +2546,8 @@ class DesktopApi:
                 if is_active and key in anchors and equity is not None and anchors[key] > 0:
                     start_sum += anchors[key]
                     now_sum += equity
+                asleep = key in dormant
+                last = self._engine.last_equity(key) if asleep else None
                 members.append(
                     {
                         "key": key,
@@ -2547,6 +2559,9 @@ class DesktopApi:
                         "open": open_n,
                         "idleDays": idle_days,
                         "idleTier": idle_tier,
+                        "dormant": asleep,
+                        "lastEquity": last[0] if last is not None else None,
+                        "lastSeen": last[1] if last is not None else None,
                     }
                 )
             rows.append(
@@ -2555,6 +2570,7 @@ class DesktopApi:
                     "name": b.name,
                     "posture": b.posture,
                     "active": is_active,
+                    "held": bid in rot.holds,
                     "maxIdle": max_idle,
                     "periodPl": (now_sum - start_sum) / start_sum if start_sum > 0 else None,
                     "members": members,
@@ -2603,6 +2619,11 @@ class DesktopApi:
             if bid in by_id
         ]
         warnings = binner.idle_warnings(order, doc.bins, facts, doc.period_days)
+        if doc.bins and doc.dormancy and self._cfg.close_terminals is TerminalClosing.NEVER:
+            warnings.append(
+                "dormancy is on but the app's close-terminals setting says never close: "
+                "a resting bin stops its workers, the terminal windows stay open"
+            )
         n_binned = sum(len(b.members) for b in doc.bins.values())
         if n_binned:
             k_rec = min(4, max(1, -(-n_binned // 4)))
@@ -2666,6 +2687,9 @@ class DesktopApi:
                 else 0.0,
                 "stopPct": doc.stop_pct,
                 "cooldownDays": doc.cooldown_days,
+                "waking": rot.waking,
+                "wakingName": doc.bins[rot.waking].name if rot.waking in doc.bins else None,
+                "dormancy": doc.dormancy,
             },
         }
 
@@ -2753,9 +2777,10 @@ class DesktopApi:
                         f"to the same week. Activate anyway?"
                     ),
                 }
+        dormant = self._engine.dormant_accounts()
         if rot.active is not None and rot.active in doc.bins:
             out = doc.bins[rot.active]
-            held, unknown = self._bin_open_count(out)
+            held, unknown = self._bin_open_count(out, dormant)
             if held:
                 return _no(
                     f"{out.name} still holds {held} open trade(s) or order(s); "
@@ -2766,6 +2791,21 @@ class DesktopApi:
                     f"cannot read the book of {', '.join(unknown)} in {out.name}; "
                     "connect it (or unbin it) before handing over"
                 )
+        asleep = [k for k in b.members if k in dormant]
+        if asleep:
+            # Phase 5's two-phase handover: the bin's terminals are closed, so they
+            # are started first -- the wheel rests meanwhile -- and the engine flips
+            # the bin live with fresh anchors when they connect (or at the deadline,
+            # with whoever did; the rest are named and anchored on first sight).
+            why = self._bin_store.begin_wake(str(bid), time.time() + _WAKE_GRACE_S)
+            if why is not None:
+                return _no(why)
+            n = len(asleep)
+            return _ok(
+                f"{b.name} is waking: {n} terminal{'' if n == 1 else 's'} starting. "
+                f"It goes live when they connect (up to ~{int(_WAKE_GRACE_S // 60)} min); "
+                "the wheel rests meanwhile"
+            )
         equity: dict[str, float] = {}
         for key in b.members:
             view = self._view_of_account(key)
@@ -2779,13 +2819,33 @@ class DesktopApi:
             f"bin {b.name} is live: {n} account{'' if n == 1 else 's'} trading, the rest resting"
         )
 
+    def bins_wake(self, bid: str) -> dict[str, Any]:
+        """Hold one resting bin awake by hand: its terminals start now -- for checking
+        logins or eyeballing an account mid-rest -- and stay up until the next
+        handover, when every hold clears and the bin goes back to sleep."""
+        doc = self._bin_store.current()
+        b = doc.bins.get(str(bid))
+        if b is None:
+            return _no("that bin is gone")
+        if doc.rotation.active == str(bid) and not doc.rotation.retired:
+            return _no(f"{b.name} is live; its terminals already run")
+        why = self._bin_store.hold(str(bid))
+        if why is not None:
+            return _no(why)
+        return _ok(
+            f"{b.name} is waking: its terminals start now and stay up until the next handover"
+        )
+
     def bins_dismiss(self) -> dict[str, Any]:
         self._bin_store.drop_proposal()
         return _ok("proposal dismissed")
 
-    def bins_set_breakers(self, stop_text: str, cooldown_text: str) -> dict[str, Any]:
-        """The breaker dialog's save: the period stop percent (0 switches it off) and
-        the cooldown days the next activation stays gated after a stop."""
+    def bins_set_breakers(
+        self, stop_text: str, cooldown_text: str, dormancy: bool = True
+    ) -> dict[str, Any]:
+        """The breaker dialog's save: the period stop percent (0 switches it off),
+        the cooldown days the next activation stays gated after a stop, and whether a
+        resting bin's terminals are closed (dormancy)."""
         stop_said = str(stop_text or "").replace("%", "").replace(",", ".").strip()
         try:
             stop = float(stop_said) if stop_said else 0.0
@@ -2794,12 +2854,17 @@ class DesktopApi:
         rest_said = str(cooldown_text or "").strip()
         if not rest_said.isdigit():
             return _no(f"{rest_said!r} is not a whole number of days")
-        why = self._bin_store.set_breakers(stop, int(rest_said))
+        why = self._bin_store.set_breakers(stop, int(rest_said), bool(dormancy))
         if why is not None:
             return _no(why)
-        if stop <= 0:
-            return _ok("period stop off — bins retire only by your hand")
-        return _ok(f"period stop at −{stop:g}%, cooldown {rest_said} day(s)")
+        bits = []
+        bits.append(
+            f"period stop at −{stop:g}%, cooldown {rest_said} day(s)"
+            if stop > 0
+            else "period stop off — bins retire only by your hand"
+        )
+        bits.append("resting bins close their terminals" if dormancy else "terminals stay running")
+        return _ok("; ".join(bits))
 
     def bins_recompute(self) -> dict[str, Any]:
         """Run the rebinner and park its diff where every window sees it. Nothing moves
@@ -2860,7 +2925,7 @@ class DesktopApi:
         active = doc.rotation.active
         if touches_live and active is not None and active in doc.bins:
             live = doc.bins[active]
-            held_n, unknown = self._bin_open_count(live)
+            held_n, unknown = self._bin_open_count(live, self._engine.dormant_accounts())
             if held_n:
                 return _no(
                     f"the proposal touches the live bin and {live.name} still holds "

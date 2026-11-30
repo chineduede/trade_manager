@@ -80,6 +80,17 @@ class Rotation:
     eligible_at: float | None = None
     """When the next activation stops being gated behind the cooldown; activating
     earlier takes the explicit confirm."""
+    waking: str | None = None
+    """A handover in flight: this bin's dormant terminals are starting, and the engine
+    flips it live when they connect (or the deadline passes). The whole wheel rests
+    meanwhile -- the outgoing bin included, so the flat book the click verified stays
+    flat until the flip."""
+    wake_deadline: float | None = None
+    """When the flip stops waiting for stragglers: the bin goes live with whoever
+    connected, the rest are named out loud and anchored on first sight."""
+    holds: tuple[str, ...] = ()
+    """Bins held awake by hand (the Wake link): their terminals run while resting --
+    for checking logins mid-rest -- until the next activation clears every hold."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +102,10 @@ class BinsDoc:
     period_days: int = PERIOD_DEFAULT
     stop_pct: float = STOP_DEFAULT
     cooldown_days: int = COOLDOWN_DEFAULT
+    dormancy: bool = True
+    """Phase 5: a resting account whose book is flat keeps no terminal running -- the
+    engine stops its worker and spawns it again at wake or activation. Off restores
+    always-on terminals."""
     proposal: dict[str, object] | None = None
     """The rebinner's pending diff, as saved -- raw and display-validated, because it is
     advice for a person and never read back into the algorithm."""
@@ -116,6 +131,11 @@ class BinsDoc:
             return False
         if self.rotation.retired:
             return True
+        if self.rotation.waking is not None:
+            # A handover is in flight: everything binned rests, the outgoing bin and the
+            # waking one included, so the flat book verified at the click stays flat
+            # until the flip (resting keeps flatness monotonic).
+            return True
         return found[0] != active
 
 
@@ -140,6 +160,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
     period = PERIOD_DEFAULT
     stop_pct = STOP_DEFAULT
     cooldown = COOLDOWN_DEFAULT
+    dormancy = True
     rotation = Rotation()
     proposal: dict[str, object] | None = None
     for key, row in rows.items():
@@ -159,6 +180,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
             rest = row.get("cooldown_days")
             if isinstance(rest, int) and not isinstance(rest, bool):
                 cooldown = min(COOLDOWN_MAX, max(0, rest))
+            dormancy = row.get("dormancy") is not False
             continue
         if key == _ROTATION:
             active = row.get("active")
@@ -172,6 +194,14 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
             r_at = row.get("retired_at")
             r_pl = row.get("retired_pl")
             elig = row.get("eligible_at")
+            waking = row.get("waking")
+            deadline = row.get("wake_deadline")
+            holds_raw = row.get("holds")
+            holds = (
+                tuple(h for h in holds_raw if isinstance(h, str) and h)
+                if isinstance(holds_raw, list)
+                else ()
+            )
             rotation = Rotation(
                 active=active if isinstance(active, str) and active else None,
                 activated_at=float(at) if isinstance(at, int | float) else None,
@@ -180,6 +210,9 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
                 retired_at=float(r_at) if isinstance(r_at, int | float) else None,
                 retired_pl=float(r_pl) if isinstance(r_pl, int | float) else None,
                 eligible_at=float(elig) if isinstance(elig, int | float) else None,
+                waking=waking if isinstance(waking, str) and waking else None,
+                wake_deadline=float(deadline) if isinstance(deadline, int | float) else None,
+                holds=holds,
             )
             continue
         name = row.get("name")
@@ -197,12 +230,18 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         # The live bin was deleted or never arrived: rotation reads as off rather than
         # as every binned account resting forever.
         rotation = replace(rotation, active=None)
+    if rotation.waking is not None and rotation.waking not in bins:
+        # Same forgiveness: a wake whose bin vanished must not rest the wheel forever.
+        rotation = replace(rotation, waking=None, wake_deadline=None)
+    if any(h not in bins for h in rotation.holds):
+        rotation = replace(rotation, holds=tuple(h for h in rotation.holds if h in bins))
     return BinsDoc(
         bins=bins,
         rotation=rotation,
         period_days=period,
         stop_pct=stop_pct,
         cooldown_days=cooldown,
+        dormancy=dormancy,
         proposal=proposal,
     )
 
@@ -236,6 +275,23 @@ class BinStore:
     @staticmethod
     def _row(b: Bin) -> dict[str, object]:
         return {"name": b.name, "members": list(b.members), "posture": b.posture}
+
+    @staticmethod
+    def _rotation_row(rot: Rotation) -> dict[str, object]:
+        """Every field, every time: a mutation edits the dataclass and writes the whole
+        row, so no write can silently drop a field another one added."""
+        return {
+            "active": rot.active,
+            "activated_at": rot.activated_at,
+            "start_equity": dict(rot.start_equity),
+            "retired": rot.retired,
+            "retired_at": rot.retired_at,
+            "retired_pl": rot.retired_pl,
+            "eligible_at": rot.eligible_at,
+            "waking": rot.waking,
+            "wake_deadline": rot.wake_deadline,
+            "holds": list(rot.holds),
+        }
 
     def create(self, name: str) -> tuple[str | None, str | None]:
         name = name.strip()
@@ -334,24 +390,95 @@ class BinStore:
                 return "that bin is gone"
             if doc.rotation.active == bid and not doc.rotation.retired:
                 return f"{b.name} is already live"
-            # A fresh rotation row: anchors re-taken, and any stop (its own included --
-            # re-activating a stopped bin is a deliberate resume) cleared.
+            # A fresh rotation row: anchors re-taken, any stop (its own included --
+            # re-activating a stopped bin is a deliberate resume) cleared, any wake
+            # completed, and every awake hold released -- the handover is the moment
+            # a held bin goes back to sleep.
             self._db.put(
                 "bins",
                 _ROTATION,
-                {"active": bid, "activated_at": now, "start_equity": dict(start_equity)},
+                self._rotation_row(
+                    Rotation(
+                        active=bid,
+                        activated_at=now,
+                        start_equity=tuple(start_equity.items()),
+                    )
+                ),
             )
         self._stamp = None
         log.info("bin %r is live (%d member(s))", b.name, len(b.members))
+        return None
+
+    def begin_wake(self, bid: str, deadline: float) -> str | None:
+        """Start a handover whose incoming bin has dormant terminals: the wheel rests
+        (see :meth:`BinsDoc.resting`) while they spawn, and the engine flips the bin
+        live when they connect, or at the deadline with whoever did. The caller has
+        already run the handover's own gates (cooldown, the outgoing flat check)."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            b = doc.bins.get(bid)
+            if b is None:
+                return "that bin is gone"
+            if doc.rotation.active == bid and not doc.rotation.retired:
+                return f"{b.name} is already live"
+            self._db.put(
+                "bins",
+                _ROTATION,
+                self._rotation_row(replace(doc.rotation, waking=bid, wake_deadline=deadline)),
+            )
+        self._stamp = None
+        log.info("bin %r is waking; the wheel rests until it goes live", b.name)
+        return None
+
+    def hold(self, bid: str) -> str | None:
+        """Hold one bin awake by hand: its terminals run while it rests, until the next
+        activation clears every hold."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            b = doc.bins.get(bid)
+            if b is None:
+                return "that bin is gone"
+            if bid in doc.rotation.holds:
+                return None
+            self._db.put(
+                "bins",
+                _ROTATION,
+                self._rotation_row(replace(doc.rotation, holds=(*doc.rotation.holds, bid))),
+            )
+        self._stamp = None
+        log.info("bin %r held awake until the next handover", b.name)
+        return None
+
+    def add_anchor(self, key: str, equity: float) -> str | None:
+        """Anchor one late member of the live bin on first sight: a terminal that
+        connected after the flip joins the breaker's aggregate instead of being
+        silently excluded from it."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            rot = doc.rotation
+            if rot.active is None or rot.waking is not None:
+                return "no settled live bin"
+            b = doc.bins.get(rot.active)
+            if b is None or key not in b.members:
+                return "not a member of the live bin"
+            if any(k == key for k, _ in rot.start_equity):
+                return "already anchored"
+            self._db.put(
+                "bins",
+                _ROTATION,
+                self._rotation_row(
+                    replace(rot, start_equity=(*rot.start_equity, (key, float(equity))))
+                ),
+            )
+        self._stamp = None
+        log.info("late anchor: %s at %.2f joins the live bin's aggregate", key, equity)
         return None
 
     def deactivate(self) -> str | None:
         """Stop the rotation: no bin is live, nothing rests, every slave trades by its
         own settings again."""
         with self._db.change(shared_db.BINS):
-            self._db.put(
-                "bins", _ROTATION, {"active": None, "activated_at": None, "start_equity": {}}
-            )
+            self._db.put("bins", _ROTATION, self._rotation_row(Rotation()))
         self._stamp = None
         log.info("rotation stopped; no bin is live")
         return None
@@ -361,6 +488,7 @@ class BinStore:
             "period_days": doc.period_days,
             "stop_pct": doc.stop_pct,
             "cooldown_days": doc.cooldown_days,
+            "dormancy": doc.dormancy,
         }
 
     def set_period(self, days: int) -> str | None:
@@ -373,9 +501,10 @@ class BinStore:
         self._stamp = None
         return None
 
-    def set_breakers(self, stop_pct: float, cooldown_days: int) -> str | None:
-        """The circuit breaker's two knobs: the per-bin period stop (0 switches it off)
-        and how long the next activation stays gated after it fires."""
+    def set_breakers(self, stop_pct: float, cooldown_days: int, dormancy: bool) -> str | None:
+        """The breaker dialog's whole save: the per-bin period stop (0 switches it
+        off), how long the next activation stays gated after it fires, and whether a
+        resting bin's terminals are closed (phase 5's dormancy)."""
         if not (0.0 <= stop_pct <= STOP_MAX):
             return f"the stop is 0 (off) to {STOP_MAX:g} percent"
         if not (0 <= cooldown_days <= COOLDOWN_MAX):
@@ -384,6 +513,7 @@ class BinStore:
             row = self._config_row(self._read())
             row["stop_pct"] = stop_pct
             row["cooldown_days"] = cooldown_days
+            row["dormancy"] = bool(dormancy)
             self._db.put("bins", _CONFIG, row)
         self._stamp = None
         return None
@@ -404,15 +534,15 @@ class BinStore:
             self._db.put(
                 "bins",
                 _ROTATION,
-                {
-                    "active": rot.active,
-                    "activated_at": rot.activated_at,
-                    "start_equity": dict(rot.start_equity),
-                    "retired": True,
-                    "retired_at": now,
-                    "retired_pl": pl,
-                    "eligible_at": now + cooldown_s,
-                },
+                self._rotation_row(
+                    replace(
+                        rot,
+                        retired=True,
+                        retired_at=now,
+                        retired_pl=pl,
+                        eligible_at=now + cooldown_s,
+                    )
+                ),
             )
         self._stamp = None
         log.warning(

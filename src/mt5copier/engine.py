@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import ownership, role_actions
-from .bins import BinStore
+from .bins import BinsDoc, BinStore
 from .breakeven import (
     breakeven_level,
     buffer_distance,
@@ -349,6 +349,13 @@ class Engine:
         self._bins = BinStore(shared_db)
         """The slave bins and their rotation: a slave whose account sits in a resting
         bin declines new trades pause-style (read per tick, stamp-cached)."""
+        self._bins_tick_at = 0.0
+        self._dormant_was: set[str] | None = None
+        """The terminal ids last found dormant; a change is what re-runs sync()."""
+        self._last_equity: dict[str, tuple[float, float]] = {}
+        """Per account key, the last equity any snapshot reported and when (wall
+        clock): what the Rotation page shows for a dormant member, labeled as of its
+        last connection. In-memory only -- a fresh start simply does not know."""
         self._guards = GuardBook(
             guards if guards is not None else GuardsDoc(),
             shared_db,
@@ -483,8 +490,16 @@ class Engine:
         an uninstalled terminal is shown in the UI but never connected to.
         """
         with self._lock:
+            bins_doc = self._bins.current()
             wanted: dict[str, TerminalConfig] = {}
             for tcfg in self._cfg.assigned():
+                if tcfg.role is Role.SLAVE and self._bin_dormant(tcfg.terminal_id, bins_doc):
+                    # Dormant (phase 5): resting in the rotation with a flat book, so
+                    # there is nothing to manage and nothing to copy. Not wanted means
+                    # the worker stops and the terminal closes per the close_terminals
+                    # setting; role, settings and ownership all stay -- this is the
+                    # engine's housekeeping, not the user's hide.
+                    continue
                 if not tcfg.is_ctrader and (
                     tcfg.exe_path is None or not Path(tcfg.exe_path).is_file()
                 ):
@@ -769,6 +784,7 @@ class Engine:
         """
         while not self._stop_drain.is_set():
             self._retry_refused_claims()
+            self._bins_housekeeping()
             try:
                 snap = self._out_q.get(timeout=0.2)
             except queue.Empty:
@@ -801,6 +817,10 @@ class Engine:
                         snap = replace(snap, error=current.error)
                 self._snapshots[snap.terminal_id] = snap
                 self._received_at[snap.terminal_id] = time.monotonic()
+                if snap.equity is not None and snap.login is not None:
+                    key = account_key(snap.login, snap.server)
+                    if key is not None:
+                        self._last_equity[key] = (snap.equity, time.time())
                 if snap.symbols is not None:
                     self._symbol_lists[snap.terminal_id] = snap.symbols
                 self._stats.on_state(snap.terminal_id, snap.state, now=time.monotonic())
@@ -2099,6 +2119,193 @@ class Engine:
         self._guard_close(tid, worst.master_ticket, ActionKind.CLOSE, note)
         if not dry and worst.slave_ticket is not None:
             self._guard_closed.setdefault(tid, set()).add(worst.slave_ticket)
+
+    def _slave_book_open(self, terminal_id: str) -> bool | None:
+        """Whether this slave's visible book holds anything: our believed copies and
+        orders, plus whatever its snapshot shows. None means it cannot be said -- no
+        snapshot, or an unreadable positions call. Pendings read as the flat check
+        reads them (None tolerated once positions are readable)."""
+        if self._ledger.believed(terminal_id) or self._ledger.believed_orders(terminal_id):
+            return True
+        snap = self._snapshots.get(terminal_id)
+        if snap is None:
+            return None
+        if snap.open_positions is not None:
+            if snap.open_positions:
+                return True
+        elif snap.positions is not None:
+            if snap.positions:
+                return True
+        else:
+            return None
+        return True if snap.pending_orders else False
+
+    def _bin_dormant(self, terminal_id: str, doc: BinsDoc) -> bool:
+        """Phase 5's one question: does this slave's terminal need to run at all?
+
+        Dormant is resting in the rotation with a flat book and no reason to be up: no
+        awake hold on its bin, no wake in flight for it. Flatness is trusted from the
+        record -- resting makes it monotonic, so an account seen flat (or believed
+        flat by the ledger across a restart, when no snapshot exists yet) stays flat
+        until it is woken. A *connected* worker whose book cannot be read is never
+        dormant: ignorance is not flatness. Caller holds the lock.
+        """
+        if not doc.dormancy:
+            return False
+        cfg = self._cfg.terminals.get(terminal_id)
+        if cfg is None or cfg.role is not Role.SLAVE or not cfg.enabled or cfg.hidden:
+            return False
+        key = self._account_of(terminal_id)
+        if key is None or not doc.resting(key):
+            return False
+        found = doc.bin_of(key)
+        if found is None:
+            return False
+        rot = doc.rotation
+        if found[0] in rot.holds or rot.waking == found[0]:
+            return False
+        open_ = self._slave_book_open(terminal_id)
+        if open_ is True:
+            return False
+        if open_ is None and self._snapshots.get(terminal_id) is not None:
+            return False
+        return True
+
+    def _bins_housekeeping(self) -> None:
+        """The rotation's slow tick, piggybacked on the drain loop like the claims
+        retry: finish a wake in flight, anchor live-bin members that connected late,
+        and re-run sync() whenever the dormant set changed -- the one seam that opens
+        and closes terminals as the wheel turns."""
+        if time.monotonic() < self._bins_tick_at:
+            return
+        self._bins_tick_at = time.monotonic() + 2.0
+        want_sync = False
+        with self._lock:
+            doc = self._bins.current()
+            if doc.rotation.waking is not None and self._finish_wake(doc):
+                doc = self._bins.current()
+            rot = doc.rotation
+            if rot.active is not None and not rot.retired and rot.waking is None:
+                self._late_anchors(doc)
+            dormant = {
+                tcfg.terminal_id
+                for tcfg in self._cfg.terminals.values()
+                if tcfg.role is Role.SLAVE and self._bin_dormant(tcfg.terminal_id, doc)
+            }
+            if dormant != self._dormant_was:
+                self._dormant_was = dormant
+                want_sync = True
+        if want_sync:
+            self.sync()
+
+    def _slave_fresh_equity(self, terminal_id: str) -> float | None:
+        """A connected, fresh slave's equity, or None. Caller holds the lock."""
+        snap = self._snapshots.get(terminal_id)
+        received = self._received_at.get(terminal_id)
+        fresh = (
+            received is not None and (time.monotonic() - received) <= self._cfg.heartbeat_timeout_s
+        )
+        if snap is None or not fresh or snap.state is not WorkerState.CONNECTED:
+            return None
+        return snap.equity
+
+    def _late_anchors(self, doc: BinsDoc) -> None:
+        """Anchor any live-bin member that connected after its activation: it joins
+        the breaker's aggregate on first sight instead of being silently excluded for
+        the period. Caller holds the lock."""
+        rot = doc.rotation
+        b = doc.bins.get(rot.active or "")
+        if b is None:
+            return
+        missing = set(b.members) - {k for k, _ in rot.start_equity}
+        if not missing:
+            return
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is None or key not in missing:
+                continue
+            equity = self._slave_fresh_equity(cfg.terminal_id)
+            if equity is not None:
+                self._bins.add_anchor(key, equity)
+
+    def _finish_wake(self, doc: BinsDoc) -> bool:
+        """The second half of a two-phase handover: the waking bin's terminals were
+        spawned (sync() wants them the moment the wake is written); here the bin flips
+        live once every member this engine can see is connected -- or the deadline
+        passed, when it goes live with whoever did and names the rest, each anchored
+        on first sight later. The outgoing book is re-checked at the flip: resting
+        held it flat, but a hand-made trade is the person's, and the flip simply waits
+        it out. Returns whether the flip happened. Caller holds the lock.
+        """
+        rot = doc.rotation
+        b = doc.bins.get(rot.waking or "")
+        if b is None:
+            return False
+        now = time.time()
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        equity: dict[str, float] = {}
+        missing: list[str] = []
+        for key in b.members:
+            tid = accounts.get(key)
+            got = self._slave_fresh_equity(tid) if tid is not None else None
+            if got is not None:
+                equity[key] = got
+            else:
+                missing.append(key)
+        if missing and (rot.wake_deadline is None or now < rot.wake_deadline):
+            return False
+        if rot.active is not None and rot.active != rot.waking:
+            out = doc.bins.get(rot.active)
+            if out is not None:
+                for key in out.members:
+                    tid = accounts.get(key)
+                    if tid is None:
+                        continue
+                    open_ = self._slave_book_open(tid)
+                    if open_ is True:
+                        return False
+                    if open_ is None and not self._bin_dormant(tid, doc):
+                        return False
+        why = self._bins.activate(rot.waking or "", equity, now)
+        if why is not None:
+            log.warning("could not finish waking bin %r: %s", b.name, why)
+            return False
+        if missing:
+            log.warning(
+                "bin %r is live without %s (not connected by the wake deadline); "
+                "each joins the trading and the breaker's aggregate when it connects",
+                b.name,
+                ", ".join(missing),
+            )
+        else:
+            log.info("bin %r is live: all %d member(s) connected", b.name, len(b.members))
+        return True
+
+    def dormant_accounts(self) -> set[str]:
+        """The accounts whose terminals this engine keeps closed right now (phase 5):
+        resting in the rotation with a flat book. The Rotation page's pill, and what
+        lets a flat check answer "dormant implies flat" instead of "unreadable"."""
+        with self._lock:
+            doc = self._bins.current()
+            out: set[str] = set()
+            for cfg in self._cfg.terminals.values():
+                if cfg.role is not Role.SLAVE:
+                    continue
+                if self._bin_dormant(cfg.terminal_id, doc):
+                    key = self._account_of(cfg.terminal_id)
+                    if key is not None:
+                        out.add(key)
+            return out
+
+    def last_equity(self, key: str) -> tuple[float, float] | None:
+        """The last equity any snapshot reported for this account, and when (wall
+        clock) -- what a dormant member shows, labeled as of its last connection."""
+        with self._lock:
+            return self._last_equity.get(key)
 
     def _bin_breaker(self, now: float) -> None:
         """The per-bin period stop, the circuit breaker's automatic half: when the live

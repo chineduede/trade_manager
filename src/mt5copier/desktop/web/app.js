@@ -3918,7 +3918,11 @@ function renderBins() {
   BN.drawn = key;
   var rot = live.rotation;
   var status = $('bins-status');
-  if (rot.active && rot.retired) {
+  if (rot.waking) {
+    status.className = 'small yellow';
+    status.textContent = rot.wakingName + ' is waking — its terminals are starting, and it '
+      + 'goes live when they connect; the whole wheel rests until then';
+  } else if (rot.active && rot.retired) {
     status.className = 'small red';
     status.textContent = rot.activeName + ' STOPPED'
       + (rot.retiredPl !== null && rot.retiredPl !== undefined
@@ -3967,14 +3971,19 @@ function binCard(b, rot) {
   var card = document.createElement('div');
   card.className = 'prop-card' + (b.active ? ' bin-live' : '');
 
+  var asleepN = b.members.filter(function (m) { return m.dormant; }).length;
   var head = document.createElement('div');
   head.className = 'prop-head';
   var name = document.createElement('span');
   name.className = 'prop-name';
   name.textContent = b.name;
   head.appendChild(name);
-  if (b.active && rot.retired) head.appendChild(pill('STOPPED', 'red'));
+  if (rot.waking === b.id) head.appendChild(pill('WAKING', 'yellow'));
+  else if (b.active && rot.retired) head.appendChild(pill('STOPPED', 'red'));
   else if (b.active) head.appendChild(pill('LIVE', 'green'));
+  else if (rot.active && asleepN && asleepN === b.members.length) {
+    head.appendChild(pill('ASLEEP', 'muted'));
+  } else if (rot.active && b.held) head.appendChild(pill('HELD AWAKE', 'blue'));
   else if (rot.active) head.appendChild(pill('RESTING', 'muted'));
   if (b.posture === 'conservative') head.appendChild(pill('CONSERVATIVE', 'blue'));
   var sub = document.createElement('span');
@@ -4001,6 +4010,11 @@ function binCard(b, rot) {
   // A stopped live bin can be resumed: a deliberate re-activation with fresh anchors.
   if (!b.active) btn('Activate', 'primary-btn', function () { binsActivateFlow(b); });
   else if (rot.retired) btn('Resume', 'primary-btn', function () { binsActivateFlow(b); });
+  // Waking by hand: the bin's closed terminals start now and stay up until the next
+  // handover — for checking logins mid-rest without touching the rotation.
+  if (!b.active && !b.held && rot.waking !== b.id && asleepN) {
+    btn('Wake', 'plain-btn', function () { bact(api().bins_wake(b.id)); });
+  }
   btn('Add account…', 'plain-btn', function () { binsAssignFlow(b); });
   btn(b.posture === 'conservative' ? 'Mark normal' : 'Mark conservative', 'plain-btn', function () {
     bact(api().bins_posture(b.id, b.posture === 'conservative' ? 'normal' : 'conservative'));
@@ -4027,12 +4041,22 @@ function binCard(b, rot) {
     row.appendChild(who);
     var where = document.createElement('span');
     where.className = 'muted small';
-    where.textContent = m.connected ? 'on ' + m.connected : 'not connected';
+    where.textContent = m.dormant
+      ? 'asleep — terminal closed'
+      : (m.connected ? 'on ' + m.connected : 'not connected');
     row.appendChild(where);
     var book = document.createElement('span');
     book.className = 'muted small mono';
-    book.textContent = (m.open === null || m.open === undefined ? '? open' : m.open + ' open')
-      + (m.equity === null || m.equity === undefined ? '' : ' · ' + money(m.equity));
+    if (m.dormant) {
+      // Dormant implies seen flat; the equity is the last connection's reading.
+      book.textContent = 'flat'
+        + (m.lastEquity === null || m.lastEquity === undefined
+          ? ''
+          : ' · ~' + money(m.lastEquity) + ' (' + agoWord(m.lastSeen) + ')');
+    } else {
+      book.textContent = (m.open === null || m.open === undefined ? '? open' : m.open + ' open')
+        + (m.equity === null || m.equity === undefined ? '' : ' · ' + money(m.equity));
+    }
     row.appendChild(book);
     if (m.idleTier) {
       row.appendChild(pill('IDLE ' + m.idleDays + 'D', m.idleTier));
@@ -4290,6 +4314,12 @@ function binsActivateFlow(b) {
       + 'binned account rests (no new trades; open copies stay managed). Accounts in '
       + 'no bin are untouched.';
   }
+  var asleepN = b.members.filter(function (m) { return m.dormant; }).length;
+  if (asleepN) {
+    said += ' ' + asleepN + ' of its terminal' + (asleepN === 1 ? ' is' : 's are')
+      + ' asleep: they start first, and the bin goes live when they connect (up to ~2 min), '
+      + 'the wheel resting meanwhile.';
+  }
   confirmModal('Activate ' + b.name + '?', said, 'Activate it', false,
     function () { binsActivateGo(b, false); });
 }
@@ -4338,11 +4368,26 @@ function binsBreakersFlow() {
   var stop = field('bn-stop', 'Period stop, % down (0 = off)',
     rot ? String(rot.stopPct) : '3');
   var rest = field('bn-cool', 'Cooldown, days', rot ? String(rot.cooldownDays) : '1');
+  var tickWrap = document.createElement('div');
+  tickWrap.className = 'tick-wrap';
+  var dorm = document.createElement('input');
+  dorm.type = 'checkbox';
+  dorm.id = 'bn-dorm';
+  dorm.checked = rot ? !!rot.dormancy : true;
+  var dormLabel = document.createElement('label');
+  dormLabel.className = 'flabel';
+  dormLabel.setAttribute('for', 'bn-dorm');
+  dormLabel.textContent = 'a resting bin’s terminals are closed (they start again at wake or activation)';
+  tickWrap.appendChild(dorm);
+  tickWrap.appendChild(dormLabel);
+  body.appendChild(tickWrap);
   showModal({
     title: 'Circuit breaker',
     body: body,
     confirm: 'Save the breaker',
-    onConfirm: function () { bact(api().bins_set_breakers(stop.value, rest.value)); }
+    onConfirm: function () {
+      bact(api().bins_set_breakers(stop.value, rest.value, dorm.checked));
+    }
   });
   stop.focus();
   stop.select();
