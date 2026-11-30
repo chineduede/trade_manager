@@ -3591,6 +3591,28 @@ function phaseChoices() {
   return [['1', 'Phase 1'], ['2', 'Phase 2'], ['3', 'Phase 3'], ['4', 'Funded']];
 }
 
+function phaseSeg(initial) {
+  // Four fixed choices read better laid flat than behind a dropdown: all of them
+  // visible at once, nothing to open, nothing for the modal to scroll.
+  var row = document.createElement('div');
+  row.className = 'phase-seg';
+  var current = String(initial || 1);
+  var btns = [];
+  phaseChoices().forEach(function (c) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'row-btn' + (c[0] === current ? ' armed' : '');
+    b.textContent = c[1];
+    b.onclick = function () {
+      current = c[0];
+      btns.forEach(function (x) { x.className = 'row-btn' + (x === b ? ' armed' : ''); });
+    };
+    btns.push(b);
+    row.appendChild(b);
+  });
+  return { el: row, value: function () { return current; } };
+}
+
 var pollProp = statePoll('prop', 1000, function () {
   return api().prop_state();
 }, PA, function () { renderProp(); });
@@ -3803,10 +3825,7 @@ function propDetailsFlow(c, act) {
     phaseLabel.className = 'flabel';
     phaseLabel.textContent = 'Phase (current stage)';
     phaseWrap.appendChild(phaseLabel);
-    var dd = makeChoiceDropdown(
-      { value: String(f.phase || 1), choices: phaseChoices() },
-      function () {}
-    );
+    var dd = phaseSeg(f.phase);
     phaseWrap.appendChild(dd.el);
     body.appendChild(phaseWrap);
     showModal({
@@ -3933,10 +3952,7 @@ function propLinkForm(c, a, act) {
     phaseLabel.className = 'flabel';
     phaseLabel.textContent = 'Phase of this login — phase 2 and up ride the conservative bin';
     phaseField.appendChild(phaseLabel);
-    var phaseDd = makeChoiceDropdown(
-      { value: String(f.phase || 1), choices: phaseChoices() },
-      function () {}
-    );
+    var phaseDd = phaseSeg(f.phase);
     phaseField.appendChild(phaseDd.el);
     body.appendChild(phaseField);
     var copyTick = null;

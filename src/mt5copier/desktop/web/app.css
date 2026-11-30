@@ -1311,3 +1311,6 @@ ul.notes-lines {
 /* The hub rule rows' own small buttons share the global .row-btn voice; only the
    sibling spacing is theirs. */
 .grule-last .row-btn + .row-btn { margin-left: 8px; }
+/* The phase picker: four fixed choices flat in a row (the armed one is the choice),
+   so the dialog never grows a dropdown it would have to scroll for. */
+.phase-seg { display: flex; flex-wrap: wrap; gap: 8px; }
