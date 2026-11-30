@@ -69,7 +69,6 @@ from .paths import (
     mapping_db_path,
     virtual_book_path,
 )
-from .prop_accounts import PropStore
 from .protocol import (
     ACCOUNT_TRADE_MODE_DEMO,
     COPIER_MAGIC,
@@ -131,6 +130,11 @@ grow this without limit over a long session."""
 _RESULT_HISTORY = 200
 
 _PENDING_CMD_TTL_S = 120.0
+
+_PEEK_PATIENCE_S = 180.0
+"""How long a history peek keeps a dormant terminal awake before giving up: enough
+for a cold MT5 start, a login and the worker's first history read, never so long
+that a wedged terminal spends the day running."""
 """How long the engine remembers which command_id it last sent for a key, so a stale answer
 can be recognised and refused. Comfortably longer than the ledger's in-flight timeout, since
 the whole point is to still know about a command the ledger has already given up on."""
@@ -343,15 +347,21 @@ class Engine:
         """Per terminal: the symbol list, catalog and configured pair a reading was made
         from, then the asserted and stripping decorations read -- any input changing is a
         recompute."""
-        self._props = PropStore(shared_db)
-        """The prop account containers: a linked account reads its rules under its
-        container's identity."""
         self._bins = BinStore(shared_db)
         """The slave bins and their rotation: a slave whose account sits in a resting
         bin declines new trades pause-style (read per tick, stamp-cached)."""
         self._bins_tick_at = 0.0
         self._dormant_was: set[str] | None = None
         """The terminal ids last found dormant; a change is what re-runs sync()."""
+        self._peek: dict[str, float] = {}
+        """Terminal ids briefly wanted awake to read their trade history (the
+        inactivity clock's daily backstop), each with its give-up deadline. A peeked
+        terminal is not dormant for as long as it is here; dropping it puts the
+        terminal back down on the next sync()."""
+        self._peek_tried: dict[str, float] = {}
+        """When each terminal was last peeked (this process): a terminal whose peek
+        timed out is not retried before tomorrow or a restart, whichever is first."""
+        self._peek_next_at = 0.0
         self._last_equity: dict[str, tuple[float, float]] = {}
         """Per account key, the last equity any snapshot reported and when (wall
         clock): what the Rotation page shows for a dormant member, labeled as of its
@@ -361,7 +371,6 @@ class Engine:
             shared_db,
             self._calendar,
             self._catalog,
-            self._props,
         )
         """Each account's prop-firm rules and how they stand."""
         self._verdicts: dict[str, Verdict] = {}
@@ -828,7 +837,17 @@ class Engine:
                     # A slave switched under its role was just unassigned and its worker
                     # stopped: nothing further is filed for it this tick.
                     continue
-                self._guards.observe(account_key(snap.login, snap.server), snap, time.time())
+                akey = account_key(snap.login, snap.server)
+                self._guards.observe(akey, snap, time.time())
+                if (
+                    snap.trades_checked
+                    and akey is not None
+                    and self._guards.history_due(akey, now=time.time())
+                ):
+                    # The terminal's own ~30-day history is the authority on activity --
+                    # it sees manual trades too -- so once a day it corrects the
+                    # inactivity clock, forward only.
+                    self._guards.note_history(akey, snap.last_trade_at, now=time.time())
                 self._judge(snap)
                 self._reconcile(snap)
 
@@ -2152,6 +2171,10 @@ class Engine:
         """
         if not doc.dormancy:
             return False
+        if terminal_id in self._peek:
+            # Briefly wanted awake to read its trade history; dormancy resumes the
+            # moment the peek is done or gives up.
+            return False
         cfg = self._cfg.terminals.get(terminal_id)
         if cfg is None or cfg.role is not Role.SLAVE or not cfg.enabled or cfg.hidden:
             return False
@@ -2171,11 +2194,43 @@ class Engine:
             return False
         return True
 
+    _JOIN_GRACE_S = 60.0
+    """The veto window on a pending join: how long after it is proposed the engine
+    waits before landing it at the account's flat moment. Long enough to dismiss a
+    tick made in error, short enough that the flag feels like it did something."""
+
+    def _apply_joins(self, doc: BinsDoc) -> bool:
+        """Land any pending join whose veto window has passed and whose account's book
+        is flat right now: the flagged account slips into its bin without a click.
+        Flatness is read the handover's way -- ignorance is not flatness -- so a join
+        with open copies, or an unreadable book, simply waits for its flat moment.
+        The store re-validates inside the write, so a join overtaken by another window
+        is a quiet refusal. Returns whether any landed. Caller holds the lock."""
+        now = time.time()
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        landed = False
+        for key, _bid, since in doc.joins:
+            if now - since < self._JOIN_GRACE_S:
+                continue
+            tid = accounts.get(key)
+            if tid is None:
+                continue
+            if self._slave_book_open(tid) is not False:
+                continue
+            if self._bins.complete_join(key) is None:
+                landed = True
+        return landed
+
     def _bins_housekeeping(self) -> None:
         """The rotation's slow tick, piggybacked on the drain loop like the claims
-        retry: finish a wake in flight, anchor live-bin members that connected late,
-        and re-run sync() whenever the dormant set changed -- the one seam that opens
-        and closes terminals as the wheel turns."""
+        retry: finish a wake in flight, land pending joins at their flat moments,
+        anchor live-bin members that connected late, and re-run sync() whenever the
+        dormant set changed -- the one seam that opens and closes terminals as the
+        wheel turns."""
         if time.monotonic() < self._bins_tick_at:
             return
         self._bins_tick_at = time.monotonic() + 2.0
@@ -2183,6 +2238,8 @@ class Engine:
         with self._lock:
             doc = self._bins.current()
             if doc.rotation.waking is not None and self._finish_wake(doc):
+                doc = self._bins.current()
+            if doc.joins and self._apply_joins(doc):
                 doc = self._bins.current()
             rot = doc.rotation
             if rot.active is not None and not rot.retired and rot.waking is None:
@@ -2195,8 +2252,62 @@ class Engine:
             if dormant != self._dormant_was:
                 self._dormant_was = dormant
                 want_sync = True
+            if self._history_peeks(doc):
+                want_sync = True
         if want_sync:
             self.sync()
+
+    def _history_peeks(self, doc: BinsDoc) -> bool:
+        """The inactivity clock's backstop for terminals the rotation keeps closed:
+        once a day per account, briefly wake one dormant terminal so its worker can
+        read the real ~30-day trade history, then let dormancy take it back down.
+
+        One terminal at a time, never a hidden terminal (hide means not spawned at
+        all, the user's standing rule) and never an account another profile owns. A
+        peek that cannot deliver by its deadline is dropped and not retried before
+        tomorrow. Returns whether the wanted set changed, so the caller re-runs
+        sync(). Caller holds the lock.
+        """
+        now = time.time()
+        changed = False
+        for tid, deadline in list(self._peek.items()):
+            key = self._account_of(tid)
+            done = key is None or not self._guards.history_due(key, now=now)
+            if done or now >= deadline or tid not in self._cfg.terminals:
+                if not done and now >= deadline:
+                    cfg = self._cfg.terminals.get(tid)
+                    log.warning(
+                        "history peek of %s gave up (not read in %ds); next try tomorrow",
+                        cfg.label if cfg is not None else tid[:8],
+                        int(_PEEK_PATIENCE_S),
+                    )
+                del self._peek[tid]
+                changed = True
+        if self._peek or now < self._peek_next_at:
+            return changed
+        self._peek_next_at = now + 60.0
+        for cfg in self._cfg.slaves:
+            tid = cfg.terminal_id
+            if tid in self._workers or cfg.is_ctrader:
+                continue
+            if not self._bin_dormant(tid, doc):
+                # Only terminals this engine itself keeps closed: anything else that
+                # is down is sync()'s business (or the user's hide), not a peek's.
+                # Dormant means resting in the rotation, exactly the accounts whose
+                # inactivity clocks matter.
+                continue
+            key = self._account_of(tid)
+            if key is None or ownership.owned_elsewhere(key) is not None:
+                continue
+            if now - self._peek_tried.get(tid, 0.0) < 24 * 3600.0:
+                continue
+            if not self._guards.history_due(key, now=now):
+                continue
+            log.info("waking %s briefly to read its trade history (inactivity clock)", cfg.label)
+            self._peek[tid] = now + _PEEK_PATIENCE_S
+            self._peek_tried[tid] = now
+            return True
+        return changed
 
     def _slave_fresh_equity(self, terminal_id: str) -> float | None:
         """A connected, fresh slave's equity, or None. Caller holds the lock."""

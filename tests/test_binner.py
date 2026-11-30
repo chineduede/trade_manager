@@ -9,7 +9,15 @@ whatever they violate.
 
 from __future__ import annotations
 
-from mt5copier.binner import AccountFacts, bootstrap, derive_k, idle_warnings, ordering, propose
+from mt5copier.binner import (
+    AccountFacts,
+    bootstrap,
+    derive_k,
+    idle_warnings,
+    ordering,
+    place,
+    propose,
+)
 from mt5copier.bins import Bin
 
 
@@ -222,7 +230,7 @@ def test_bootstrap_gives_phase2_a_conservative_bin_even_in_a_tiny_fleet() -> Non
 
 
 def test_bootstrap_of_an_all_funded_fleet_makes_every_bin_conservative() -> None:
-    all_facts = by_key([facts(f"{i}@firm{i}-x", stage=3, value=600.0) for i in range(1, 6)])
+    all_facts = by_key([facts(f"{i}@firm{i}-x", stage=4, value=600.0) for i in range(1, 6)])
     got = bootstrap(all_facts)
     assert len(got.groups) == 2
     assert all(posture == "conservative" for posture, _ in got.groups)
@@ -234,3 +242,56 @@ def test_bootstrap_says_so_when_a_firm_outgrows_the_bins() -> None:
     assert len(got.groups) == 1
     assert got.groups[0][1] == ("1@ftmo-x", "2@ftmo-y", "3@ftmo-z")
     assert any("ftmo has more accounts than bins can separate" in n for n in got.notes)
+
+
+# --- place: one flagged account into standing bins -------------------------------------------
+
+
+def test_place_picks_the_lightest_bin_of_the_right_posture() -> None:
+    bins = bins_of(
+        a=Bin(name="A", members=("1@ftmo-x",)),
+        b=Bin(name="B", members=("2@maven-x",)),
+        c=Bin(name="C", members=("5@e8-x",), posture="conservative"),
+    )
+    all_facts = by_key(
+        [
+            facts("1@ftmo-x", value=600.0),
+            facts("2@maven-x", value=100.0),
+            facts("5@e8-x", stage=3),
+            facts("3@alpha-x"),
+        ]
+    )
+    bid, note = place(bins, all_facts, "3@alpha-x")
+    assert bid == "b", "the lighter normal bin"
+    assert note is None
+
+
+def test_place_routes_phase2_to_the_conservative_bin_or_says_why_not() -> None:
+    bins = bins_of(
+        a=Bin(name="A", members=("1@ftmo-x",)),
+        c=Bin(name="C", members=(), posture="conservative"),
+    )
+    all_facts = by_key([facts("1@ftmo-x"), facts("2@maven-x", stage=2)])
+    bid, note = place(bins, all_facts, "2@maven-x")
+    assert bid == "c"
+    assert note is None
+    only_normal = bins_of(a=Bin(name="A", members=("1@ftmo-x",)))
+    bid, note = place(only_normal, all_facts, "2@maven-x")
+    assert bid is None, "said, not forced: it waits for a conservative bin"
+    assert "conservative bin and none exists" in (note or "")
+
+
+def test_place_keeps_firms_apart_until_they_outgrow_the_bins() -> None:
+    bins = bins_of(
+        a=Bin(name="A", members=("1@ftmo-x",)),
+        b=Bin(name="B", members=("2@e8-x",)),
+    )
+    all_facts = by_key([facts("1@ftmo-x"), facts("2@e8-x"), facts("3@ftmo-y", value=50.0)])
+    bid, note = place(bins, all_facts, "3@ftmo-y")
+    assert bid == "b", "away from its own firm, even into the heavier bin"
+    assert note is None
+    one = bins_of(a=Bin(name="A", members=("1@ftmo-x",)))
+    all2 = by_key([facts("1@ftmo-x"), facts("2@ftmo-y")])
+    bid, note = place(one, all2, "2@ftmo-y")
+    assert bid == "a", "the firm outgrew the bins: allowed"
+    assert "more accounts than bins can separate" in (note or "")

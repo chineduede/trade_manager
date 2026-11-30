@@ -355,20 +355,18 @@
     <div class="page" id="page-prop" hidden>
       <div class="page-head">
         <h1>Prop accounts</h1>
-        <span class="muted">one chain per prop account — link each stage's new login and it inherits the chain's guards</span>
+        <span class="muted">a read-out, grouped by company — the designation and its details live on each account's own Account tab</span>
       </div>
 
       <section aria-label="Prop accounts" class="panel" id="prop-panel">
         <div id="prop-toolbar">
           <span class="muted small" id="prop-count"></span>
-          <span class="toolbar-space"></span>
-          <button type="button" id="pp-new" class="primary-btn">New prop account…</button>
         </div>
         <div id="prop-list"></div>
-        <div id="prop-empty" class="muted" hidden>None yet. A prop firm hands out a fresh login for each stage of a challenge — phase 2, then funded — and the guards set on the old login die with it. Make a prop account, link the current login into it, and every later stage inherits the same rules and initial balance the moment it is linked.</div>
+        <div id="prop-empty" class="muted" hidden>None yet. A prop account is declared, never guessed: open a terminal's page, and on its Account tab slide “Prop account” on — the company, phase, fee and the login it carries on from all live there. Every account declared anywhere shows up here, rolled up by company.</div>
       </section>
 
-      <div class="muted small" id="prop-note">Rules are edited on the Guards page as always — a linked account reads and writes its chain's rules. Breaches, day anchors and trade counts stay each login's own: a closed stage's breach never holds back the stage that replaced it.</div>
+      <div class="muted small" id="prop-note">Every row links to its account's page. A closed login an account carries on from trails it after the arrow instead of getting a row; rules are each account's own, edited on the Guards page or the account's page as always.</div>
     </div>
 
     <div class="page" id="page-bins" hidden>
@@ -390,6 +388,7 @@
         </div>
         <div id="bins-warnings" class="small" hidden></div>
         <div id="bins-proposal" class="prop-card" hidden></div>
+        <div id="bins-joins" class="prop-card" hidden></div>
         <div id="bins-list"></div>
         <div id="bins-empty" class="muted" hidden>None yet. Trading every account at once means one bad week can fail the whole fleet, and prop firms close accounts that sit idle ~30 days. Set up bins… picks the accounts and lays them out by the binner's own math, or make bins by hand per cohort; then activate one bin: its accounts trade, every other binned account rests, and the weekly handover itself keeps each inactivity clock reset — no heartbeat trades. Accounts in no bin are untouched.</div>
       </section>
@@ -713,23 +712,74 @@
               </div>
               <span class="field-note muted">The name follows the account to any terminal, in every profile.</span>
             </div>
+            <div class="field">
+              <label for="ah-g-initial" class="flabel">Initial balance — the account size</label>
+              <input id="ah-g-initial" class="mono" inputmode="decimal" autocomplete="off">
+              <span class="field-note muted">One value, used everywhere: the guard rules measure from it.</span>
+            </div>
           </section>
-          <section aria-label="Prop account" class="panel cfg-card">
-            <div class="panel-head"><h2>Prop account</h2></div>
-            <div id="ah-prop"></div>
-            <span class="field-note muted">A designation, not a guess — demo evaluations are props too; live vs demo is a different axis.</span>
-          </section>
-          <section aria-label="Rotation" class="panel cfg-card">
-            <div class="panel-head"><h2>Rotation</h2></div>
-            <div id="ah-rot"></div>
+          <section aria-label="Prop and rotation" class="panel cfg-card td-span2">
+            <div class="panel-head"><h2>Prop &amp; rotation</h2></div>
+            <div class="ah-pr-grid">
+              <div class="ah-facts">
+                <div class="field">
+                  <div class="tick-wrap">
+                    <span class="switch"><input type="checkbox" id="ah-isprop"><span class="sw" aria-hidden="true"></span></span>
+                    <label for="ah-isprop" class="switch-label">Prop account</label>
+                  </div>
+                  <span class="field-note muted">A designation, not a guess — demo evaluations are props too; live vs demo is a different axis.</span>
+                </div>
+                <div id="ah-kept" hidden>
+                  <div class="muted" id="ah-kept-said"></div>
+                  <button type="button" id="ah-forget" class="linklike red-link">Forget these details</button>
+                </div>
+                <div id="ah-facts-form" hidden>
+                  <div class="field">
+                    <label for="ah-company" class="flabel">Company</label>
+                    <div class="ah-dd-wrap">
+                      <input id="ah-company" maxlength="32" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="ah-company-drop">
+                      <div id="ah-company-drop" role="listbox" aria-label="Companies already entered" hidden></div>
+                    </div>
+                    <span class="field-note muted">Bins never carry two accounts of one firm. Entered beats guessed — left blank, the server name is parsed instead.</span>
+                  </div>
+                  <div class="field">
+                    <span class="flabel">Phase</span>
+                    <div class="phase-seg" id="ah-phase"></div>
+                  </div>
+                  <div class="field">
+                    <label for="ah-fee" class="flabel">Fee paid</label>
+                    <input id="ah-fee" class="mono" inputmode="decimal" autocomplete="off">
+                    <span class="field-note muted">What this attempt cost — the binner weighs fee × phase.</span>
+                  </div>
+                  <div class="field">
+                    <span class="flabel">Continues</span>
+                    <div class="ah-line">
+                      <button type="button" id="ah-cont" class="plain-btn"></button>
+                      <button type="button" id="ah-cont-clear" class="linklike">Clear</button>
+                    </div>
+                    <div id="ah-cont-note" class="field-note muted"></div>
+                    <div class="tick-wrap" id="ah-copy-wrap" hidden>
+                      <input id="ah-copy-settings" type="checkbox">
+                      <label for="ah-copy-settings" class="flabel">Also copy its slave settings</label>
+                    </div>
+                  </div>
+                  <div class="ah-line">
+                    <button type="button" id="ah-facts-save" class="plain-btn">Save details</button>
+                    <span class="field-note muted">The details save together — like the name, no modal.</span>
+                  </div>
+                </div>
+              </div>
+              <div class="ah-rot-col">
+                <span class="flabel">Rotation</span>
+                <div id="ah-rot"></div>
+              </div>
+            </div>
           </section>
         </div>
 
         <section aria-label="Guard rules" class="panel" id="ah-guards-panel" hidden>
           <div id="guard-toolbar2">
             <div class="panel-head"><h2>Guard rules</h2></div>
-            <label for="ah-g-initial" class="flabel">Initial balance</label>
-            <input id="ah-g-initial" inputmode="decimal" autocomplete="off">
             <span class="toolbar-space"></span>
             <button type="button" id="ah-g-add" class="primary-btn">Add a rule</button>
             <button type="button" id="ah-g-templates" class="plain-btn">Templates</button>
@@ -1079,7 +1129,7 @@
           <dt>Terminals</dt><dd>every terminal as a card in three zones — the master, the slaves, and the detected ones not yet used. Drag to assign; hover a card for its action icons, with the rare ones under ··· (right-click opens the same menu); click a card for its own page. A hidden terminal leaves the dashboard entirely and waits behind the Hidden button in the DETECTED zone's header.</dd>
           <dt>Trading</dt><dd>the direct-trading ticket: place, modify, partly close or flatten — and every enabled slave copies it. Greyed out unless the profile trades directly.</dd>
           <dt>Guards</dt><dd>rules that watch an account — daily loss, drawdown, lot caps and the rest — and decline, shrink or stop trades before a limit is reached. Rules belong to the account, and follow it to any terminal, in any profile.</dd>
-          <dt>Prop accounts</dt><dd>one named chain per prop account. When the firm closes a stage and issues a new login, link it into the chain and it reads the chain's guard rules and initial balance — the same rules, not a copy. Breaches and day counts stay each login's own, and old stages are kept for the record.</dd>
+          <dt>Prop accounts</dt><dd>declared per account, on its own Account tab: slide “Prop account” on and enter the company, phase, fee and — when the firm closed an old login and issued this one — the login it carries on from, which copies that login's guard rules and initial balance over once. Rules are each account's own from there. The Prop accounts page is the read-only roll-up by company, lineage trailing each row.</dd>
           <dt>News</dt><dd>the week's Forex Factory releases, and what the news rule will do about each one — close or breakeven copies minutes before the release, if the rule is on.</dd>
           <dt>History</dt><dd>one card per copied trade with every step under it: placed, filled, changed, closed, and anything a guard did along the way. Money stays in the terminal — no P/L here, on purpose.</dd>
           <dt>Settings</dt><dd>the copier's own switches, for every terminal: what the profile is, dry run or live, connection timings. A save lands whole or not at all. The timings are the machine's and shared by every profile; the rest is the profile's own. The symbol catalog — which asset class each symbol is, for guard rules that care — also lives here, shared by every profile.</dd>

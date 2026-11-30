@@ -45,10 +45,11 @@ IDLE_BUDGET = 25
 """Days of idleness an account may reach before its bin's turn, with margin under the
 firms' ~30-day rule; past it the ordering flags the account loudly."""
 
-STAGE_MULT = {1: 1.0, 2: 2.5}
+STAGE_MULT = {1: 1.0, 2: 2.5, 3: 4.0}
 STAGE_MULT_FUNDED = 6.0
-"""How much more a later stage is worth than the fee that bought it: a funded account
-embodies two passed evaluations."""
+"""How much more a later phase is worth than the fee that bought it: each passed
+evaluation compounds what failing the account would burn, and a funded account (4+)
+embodies the whole run."""
 
 
 def stage_mult(stage: int) -> float:
@@ -64,7 +65,8 @@ class AccountFacts:
     firm: str
     """The anti-affinity identity -- derived from the broker server's name upstream."""
     stage: int
-    """1 = phase 1, 2 = phase 2, 3+ = funded. Phase 2 and up want the conservative bin."""
+    """The entered phase: 1-3 are evaluation phases, 4+ is funded. Phase 2 and up want
+    the conservative bin."""
     value: float
     """fee_paid x stage multiplier: what failing this account would burn."""
     risk_limit: float | None = None
@@ -370,6 +372,44 @@ def bootstrap(facts: dict[str, AccountFacts]) -> Layout:
         for bid, b in bins.items()
     )
     return Layout(groups=groups, notes=tuple(dict.fromkeys(notes)))
+
+
+def place(
+    bins: dict[str, Bin],
+    facts: dict[str, AccountFacts],
+    key: str,
+) -> tuple[str | None, str | None]:
+    """One flagged account into the standing bins: the lightest feasible bin of its
+    posture, firm anti-affinity honored with the one spelled relaxation. ``facts``
+    carries the binned accounts and the newcomer; the bins as they stand are the seed.
+    No bin of its posture at all is a refusal said in words -- the join waits until
+    one exists rather than putting a phase-2 account among phase-1 risk."""
+    f = facts[key]
+    assignment: dict[str, str] = {}
+    for bid, b in bins.items():
+        for k in b.members:
+            if k in facts:
+                assignment[k] = bid
+    group = [bid for bid, b in bins.items() if _postured(b) is f.conservative]
+    kind = "conservative" if f.conservative else "normal"
+    if not group:
+        return None, f"it belongs in a {kind} bin and none exists; make one"
+    want = 1 + sum(1 for k in assignment if facts[k].conservative is f.conservative)
+    cap = {bid: ceil(want / len(group)) + 1 for bid in group}
+    found = _lightest(key, bins, assignment, facts, cap)
+    note = None
+    if found is None:
+        found = _lightest(key, bins, assignment, facts, cap, allow_clash=True)
+        if found is not None and f.firm:
+            note = (
+                f"{f.firm} has more accounts than bins can separate; "
+                f"a shared bin is allowed and scored against"
+            )
+    if found is None:
+        # The caps count the newcomer, so this is belt and braces, bootstrap's way:
+        # the least-loaded bin of its posture rather than a dangling flag.
+        found = min(group, key=lambda bid: sum(1 for a in assignment.values() if a == bid))
+    return found, note
 
 
 def ordering(bins: dict[str, Bin], facts: dict[str, AccountFacts], active: str | None) -> list[str]:
