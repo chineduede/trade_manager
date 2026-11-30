@@ -414,7 +414,8 @@ class GuardBook:
         entry[kind] = (count if isinstance(count, int) else 0) + 1
         if not pending:
             # A market order the broker confirmed is a fill; a pending that rests is not.
-            self._last_fill[key] = {"ts": now}
+            # Merged, not replaced: the row also carries the daily history-check stamp.
+            self._last_fill[key] = {**(self._last_fill.get(key) or {}), "ts": now}
         self._dirty.add(key)
         self._save()
 
@@ -440,9 +441,41 @@ class GuardBook:
             entry["pending"] = pending - 1
         market = entry.get("market")
         entry["market"] = (market if isinstance(market, int) else 0) + 1
-        self._last_fill[key] = {"ts": now}
+        self._last_fill[key] = {**(self._last_fill.get(key) or {}), "ts": now}
         self._dirty.add(key)
         self._save()
+
+    def note_history(self, key: str | None, last_trade_at: float | None, *, now: float) -> None:
+        """Fold a terminal's own ~30-day history reading into the inactivity clock.
+
+        The history is the authority on activity -- it sees manual trades and fills from
+        before this copier ran -- but it only ever moves the clock *forward* (less idle),
+        and only with evidence: None (nothing found in the window) just stamps the check,
+        so the stored reading stands and is never mistaken for thirty quiet days.
+        """
+        if key is None:
+            return
+        self._adopt(key)
+        entry = dict(self._last_fill.get(key) or {})
+        ts = entry.get("ts")
+        if last_trade_at is not None and (
+            not isinstance(ts, int | float) or last_trade_at > float(ts)
+        ):
+            entry["ts"] = last_trade_at
+        entry["hist"] = now
+        self._last_fill[key] = entry
+        self._dirty.add(key)
+        self._save()
+
+    def history_due(self, key: str, *, now: float) -> bool:
+        """Whether this account's clock wants a history reading: never had one, or the
+        last one is a day old. Gates both the fold and the daily background peek of a
+        closed terminal. Read from this book's own state (loaded from the shared store,
+        re-adopted on every write), so a repeat across profiles is rare and, being
+        monotonic, harmless."""
+        entry = self._last_fill.get(key) or {}
+        hist = entry.get("hist")
+        return not isinstance(hist, int | float) or now - float(hist) >= 24 * 3600.0
 
     # --- latches ---------------------------------------------------------------------------
 

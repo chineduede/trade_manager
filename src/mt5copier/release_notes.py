@@ -28,6 +28,12 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " clock, and at startup a toast names any account idle 24 days or more. Only a"
             " real fill resets the clock — a pending order that merely rests does not —"
             " so the count is never friendlier than the firm's.",
+            "The inactivity clock now reads the terminal's own trade history, once a"
+            " day: a trade placed by hand resets the firm's clock, so it resets this"
+            " one too. Each connected terminal checks its last 30 days of fills on"
+            " login and daily after; a terminal the rotation keeps closed is quietly"
+            " started once a day, read, and put back down. History only ever makes the"
+            " clock fresher, never idler — a failed read changes nothing.",
             "A prop account is a declaration on the account itself, not a thing to"
             " manage. On a terminal's Account tab, slide “Prop account” on and the"
             " details open right there: the company (the rotation keeps same-firm"
