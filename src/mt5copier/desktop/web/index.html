@@ -714,6 +714,11 @@
               </div>
               <span class="field-note muted">The name follows the account to any terminal, in every profile.</span>
             </div>
+            <div class="field">
+              <label for="ah-g-initial" class="flabel">Initial balance — the account size</label>
+              <input id="ah-g-initial" class="mono" inputmode="decimal" autocomplete="off">
+              <span class="field-note muted">One value, used everywhere: the guard rules measure from it, and a prop chain reads the same number for every stage.</span>
+            </div>
           </section>
           <section aria-label="Prop account" class="panel cfg-card">
             <div class="panel-head"><h2>Prop account</h2></div>
@@ -729,8 +734,6 @@
         <section aria-label="Guard rules" class="panel" id="ah-guards-panel" hidden>
           <div id="guard-toolbar2">
             <div class="panel-head"><h2>Guard rules</h2></div>
-            <label for="ah-g-initial" class="flabel">Initial balance</label>
-            <input id="ah-g-initial" inputmode="decimal" autocomplete="off">
             <span class="toolbar-space"></span>
             <button type="button" id="ah-g-add" class="primary-btn">Add a rule</button>
             <button type="button" id="ah-g-templates" class="plain-btn">Templates</button>

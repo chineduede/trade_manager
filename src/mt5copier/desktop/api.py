@@ -2356,6 +2356,7 @@ class DesktopApi:
             "adopts": len(own.rules) if adopts else 0,
             "dormant": len(own.rules) if (own.rules and not adopts) else 0,
             "initialBalance": balance,
+            "feePaid": c.fee_paid,
             "settingsOffer": offer,
         }
 
@@ -2377,12 +2378,14 @@ class DesktopApi:
         }
 
     def prop_link(
-        self, cid: str, key: str, initial_text: str, copy_settings: bool
+        self, cid: str, key: str, initial_text: str, copy_settings: bool, fee_text: str = ""
     ) -> dict[str, Any]:
         """Link an account as the container's current stage. A first link into an empty
         container adopts the account's own rules and initial balance as the container's --
         that is what makes a container out of an already guarded account -- and any balance
-        typed in the dialog lands on the container, where every stage reads it."""
+        typed in the dialog lands on the container, where every stage reads it. The fee is
+        the dialog's one binning question: what the challenge cost is how the binner
+        weighs the account, so it is asked at designation, not on a later side trip."""
         cid, key = str(cid), str(key)
         who = ownership.owned_elsewhere(key)
         if who is not None:
@@ -2396,6 +2399,15 @@ class DesktopApi:
                 return _no("the initial balance did not read as an amount")
             if balance <= 0:
                 return _no("the initial balance must be more than 0")
+        fee_said = str(fee_text or "").replace(",", "").replace(" ", "").strip()
+        fee: float | None = None
+        if fee_said:
+            try:
+                fee = float(fee_said)
+            except ValueError:
+                return _no(f"{fee_said!r} is not a number")
+            if fee < 0:
+                return _no("the fee cannot be negative")
         doc = self._prop_store.current()
         c = doc.containers.get(cid)
         if c is None:
@@ -2449,6 +2461,16 @@ class DesktopApi:
             save_why = self._save_guards(rkey, guards)
             if save_why is not None:
                 messages.append({"text": save_why, "tone": "bad"})
+        if fee is not None and fee != c.fee_paid:
+            # A blank box leaves the fee as it stands (unlike Details, where blank
+            # clears): the dialog asks, it does not audit.
+            if self._prop_store.set_details(cid, fee, c.min_days, c.deadline) is None:
+                messages.append(
+                    {
+                        "text": f"Fee {money(fee)} noted — the binner weighs the account by it.",
+                        "tone": "",
+                    }
+                )
         if copy_settings:
             messages.append(self._copy_stage_settings(prev_key, key))
         return {"ok": True, "messages": messages}

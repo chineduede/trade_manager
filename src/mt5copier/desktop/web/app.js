@@ -3888,6 +3888,23 @@ function propLinkForm(c, a, act) {
     field.appendChild(label);
     field.appendChild(input);
     body.appendChild(field);
+    // The one binning question, asked at designation: what the challenge cost is how
+    // the binner weighs the account. Blank leaves the chain's fee as it stands.
+    var feeField = document.createElement('div');
+    feeField.className = 'field';
+    var feeLabel = document.createElement('label');
+    feeLabel.className = 'flabel';
+    feeLabel.setAttribute('for', 'pp-fee');
+    feeLabel.textContent = 'Fee paid — what the challenge cost, how the rotation’s binner weighs it';
+    var feeInput = document.createElement('input');
+    feeInput.id = 'pp-fee';
+    feeInput.inputMode = 'decimal';
+    feeInput.autocomplete = 'off';
+    feeInput.placeholder = 'e.g. 540 — optional';
+    feeInput.value = f.feePaid === null || f.feePaid === undefined ? '' : String(f.feePaid);
+    feeField.appendChild(feeLabel);
+    feeField.appendChild(feeInput);
+    body.appendChild(feeField);
     var copyTick = null;
     if (f.settingsOffer) {
       var wrap = document.createElement('div');
@@ -3910,7 +3927,8 @@ function propLinkForm(c, a, act) {
       body: body,
       confirm: 'Link as current stage',
       onConfirm: function () {
-        go(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked)));
+        go(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked),
+          feeInput.value));
       }
     });
   }, function () { toast('The engine did not answer; try again.', 'bad'); });
@@ -5543,6 +5561,7 @@ function renderAccountHub() {
   renderHubProp(live, readOnly);
   renderHubRotation(live, readOnly);
   if (live.guards) renderHubGuards(live.guards, readOnly);
+  else $('ah-g-initial').disabled = true;
 }
 
 function renderHubProp(live, readOnly) {
