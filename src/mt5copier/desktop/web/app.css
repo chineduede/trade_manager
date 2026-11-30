@@ -22,6 +22,18 @@
 }
 
 * { box-sizing: border-box; }
+
+/* One scrollbar voice everywhere: thin, quiet, no stock arrow buttons — the native
+   grey block reads as a hole in the theme wherever a list scrolls. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border); border-radius: 5px;
+  border: 2px solid transparent; background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip: padding-box; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-corner { background: transparent; }
 /* The page toggles panels with the hidden attribute; an author display rule (the modal's
    flex, the pending fields' grid) would override it, so restate it above everything. */
 [hidden] { display: none !important; }
@@ -358,14 +370,17 @@ td.side-sell { color: var(--red); font-weight: 700; }
 .cp-part { color: var(--yellow); }
 .cp-dead { color: var(--red); font-weight: 700; }
 td.sym { font-weight: 700; }
-td .row-btn {
+/* The one row-button voice, wherever a row carries its own small actions — the book
+   table, the terminal cards, the guard rule rows. */
+.row-btn {
   height: 38px; padding: 0 14px; border-radius: 8px;
   border: 1px solid var(--border); background: transparent;
   color: var(--fg); font-family: 'Inter', system-ui, sans-serif;
   font-size: 13.5px; font-weight: 500;
 }
-td .row-btn.danger { border-color: var(--red); color: var(--red); font-weight: 600; }
-td .row-btn.armed { border-color: var(--blue); color: var(--blue); font-weight: 600; }
+.row-btn:hover { background: var(--panel-raise); }
+.row-btn.danger { border-color: var(--red); color: var(--red); font-weight: 600; }
+.row-btn.armed { border-color: var(--blue); color: var(--blue); font-weight: 600; }
 /* The copies dropdown trigger keeps the summary's own tone (live green, closed red);
    the caret and the hover underline are what say it opens. */
 .copies-dd { color: inherit; font-size: inherit; font-weight: inherit; white-space: nowrap; }
@@ -978,6 +993,9 @@ input[type="range"]:focus-visible { outline: 2px solid var(--blue); outline-offs
   padding: 22px;
   display: flex; flex-direction: column; gap: 14px;
 }
+/* A modal carrying a picking list is a reading surface, not a confirm: it gets room
+   to breathe instead of a long scroll in a narrow column. */
+#modal:has(.pick-list) { width: 720px; }
 #modal h2 { margin: 0; font-size: 17px; }
 #modal-body p { margin: 0 0 10px 0; color: var(--muted); font-size: 13.5px; }
 .modal-sub { font-weight: 600; margin-top: 8px; }
@@ -1290,13 +1308,6 @@ ul.notes-lines {
 #ah-prop, #ah-rot { display: flex; flex-direction: column; gap: 8px; }
 #guard-toolbar2 { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; margin-bottom: 6px; }
 #guard-toolbar2 .panel-head { margin: 0; }
-/* The hub rule rows' own small buttons, in the app's row-button voice (the base
-   .row-btn styling is scoped to table cells, which these rows are not). */
-.grule-last .row-btn {
-  height: 30px; padding: 0 12px; border-radius: 8px;
-  border: 1px solid var(--border); background: transparent;
-  color: var(--fg); font-family: 'Inter', system-ui, sans-serif;
-  font-size: 12.5px; font-weight: 500;
-}
-.grule-last .row-btn:hover { background: var(--panel-raise); }
+/* The hub rule rows' own small buttons share the global .row-btn voice; only the
+   sibling spacing is theirs. */
 .grule-last .row-btn + .row-btn { margin-left: 8px; }
