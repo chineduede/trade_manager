@@ -169,6 +169,7 @@ in challenge phase at all.
 3. **Greedy rebinner**: §4 scoring + seeded greedy; proposal-diff UI at boundaries;
    rotation ordering + the day-25 assertion (§5); trigger wiring (§6).
 4. **Circuit breakers**: per-bin period stop, retire flow, cooldown gate + confirm (§7).
+5. **Dormancy**: a resting bin's terminals are not running (§11). Stacked on phase 4.
 
 Each phase on its own branch off master, release notes line before merge, PR-only master,
 ask before merging (standing rules).
@@ -181,3 +182,119 @@ ask before merging (standing rules).
 - Do funded accounts join the rotation or live outside it entirely?
 - Where is fee_paid entered — prop container form?
 - Track min-trading-days per firm in-app, or leave manual?
+
+## 11. Dormancy — a resting bin's terminals are not running (phase 5)
+
+### Problem
+
+Rotation gates copies, never the terminal lifecycle: every assigned slave stays spawned
+and connected. With 15 accounts in 4 bins, ~11 MT5 terminals sit open holding a session
+each — a few hundred MB and nonzero CPU apiece — purely to manage books that are, by the
+rotation's own construction, flat. The information needed to close them already exists:
+the engine knows who is off shift (`resting()`) and whether their book is flat.
+
+### The rule
+
+An account is **dormant** when all of these hold:
+
+- its slave is resting (`BinsDoc.resting()` true: binned, a bin is live, and the live bin
+  is not its own — or the wheel is retired), and
+- the engine believes it flat: no believed copies or copy orders in the ledger, and its
+  last snapshot (when there is one) showed no open positions and no pending orders, and
+- no **awake hold** is set on its bin (see Waking below).
+
+A dormant account's worker is not wanted: `Engine.sync()` — already the single
+reconciler of which workers exist — stops it with `close_terminal=True` and does not
+respawn it. Terminal closing honors the existing `close_terminals` setting (never /
+only-ours / all), the same words a stop has always used. Note the interplay: with
+`close_terminals = NEVER`, dormancy frees only the worker process; the terminal itself —
+the expensive part — stays open. The Rotation page says so when the toggle is on while
+closing is off.
+
+Scope: slaves only, never the master or the feed. cTrader workers follow the same rule
+for symmetry (one rule, not two), though they cost little. Unbinned slaves are untouched,
+as everywhere in the rotation.
+
+What a dormant terminal keeps: role, assignment, settings, enabled, and its **ownership
+claims** — like a disabled terminal, it is still this profile's setup, and
+`_reconcile_ownership` already keeps claims for every role-holding, unhidden terminal
+whether or not a worker runs. This is the line between dormancy and hiding: hiding is the
+user's gesture and frees the claim; dormancy is the engine's housekeeping and frees only
+the process.
+
+Why flatness is safe to trust: resting is exactly the state in which no new copies
+arrive, so a resting account that has gone flat stays flat — flatness is monotonic over
+the rest. The one exception is a trade placed by hand in the terminal itself, which is
+the same residual a hidden terminal has today: the user's own, and waking re-reads the
+truth before anything relies on it.
+
+Across an app restart: a resting member with an empty believed book starts dormant (no
+snapshot exists yet to consult; the ledger plus monotonicity carry the answer). Startup
+therefore spawns only the active bin and the unbinned slaves — the startup win comes
+free.
+
+### Waking
+
+**Activation wakes.** `bins_activate` on a bin with dormant members becomes two-phase:
+
+1. the rotation row marks the bin **waking**; `sync()` wants its workers again and spawns
+   them;
+2. as members connect, fresh snapshots arrive; when every member is connected — or a
+   per-member timeout (~90 s) has passed — equity anchors are taken from the fresh reads
+   and the bin flips active.
+
+A member that fails to connect or log in is named out loud and the activation completes
+without it after the timeout; the spawn keeps retrying on the refused-claims cadence, and
+a member that connects late is **anchored on first sight** (one store write), so the
+breaker's aggregate stays honest instead of silently excluding it. Resuming a retired bin
+is the same flow — its members went dormant after the flatten.
+
+The flat check at handover reads the *outgoing* bin, which is awake by definition —
+unchanged.
+
+**Manual wake.** A Wake link on a resting bin's card spawns its workers without
+activating anything — for checking logins mid-rest, or eyeballing an account — and sets
+an **awake hold** on the bin: it stays up until the next handover completes (any
+activation clears every hold), then dorms again. Same hold for any explicit user action
+that needs the worker of a dormant terminal (app login flow, restart/reconnect): the
+action spawns on demand and holds, so the engine never closes a terminal out from under
+a person using it. The hold also answers the lockout risk — a login gone bad is
+discoverable any day of the rest, not only at shift start. Automatic pre-wake (spawn the
+next-up bin N hours before the period is due) is deliberately left out of phase 5: the
+manual Wake plus the weekly activation click covers it; revisit if it nags.
+
+### What it touches, and what it cannot
+
+- **Breaker**: unaffected — the live bin is always awake; a retired wheel's members dorm
+  only after their copies are flattened and the books read flat.
+- **Idle clocks / day-25**: unaffected — last-fill is persisted in shared.db and does not
+  care whether a terminal runs.
+- **Guards / news guard**: a dormant account holds no copies, so there is nothing to act
+  on; guard state persists in the shared store as it already does.
+- **Recompute / facts**: a dormant member's equity reads as its last-seen value, labeled
+  "as of its last connection" on the page; the binner already prices absence (unknown
+  equity → fragility 0), so proposals stay sound.
+- **Flat checks on dormant members** answer from the record (dormant *implies* seen
+  flat), never by waking a fleet to re-ask.
+- **Profiles / multi-window**: the bins doc is shared; each profile's engine dorms only
+  its own terminals, all from the same shared answer — convergent, like every shared
+  store.
+
+### The knob
+
+One toggle in the shared bins config row, beside period and the breaker knobs: **"a
+resting bin's terminals are closed"**, default ON — it is the point of the feature, and
+the feature is unreleased so there is no behavior to preserve. OFF restores always-on
+terminals exactly as built in phases 2–4.
+
+### Build sketch
+
+- `bins.py`: `waking` + `awake_hold` on the rotation row; activate's two-phase writes;
+  the dormancy toggle in the config row; `resting()` untouched.
+- `engine.py`: the dormancy predicate joins `sync()`'s wanted-set (reads bins doc +
+  ledger + last snapshot); anchor-on-first-sight in the snapshot path; wake-then-anchor
+  in the activation seam.
+- `desktop/api.py` + pages: `bins_wake(bid)`; DORMANT pill (distinct from RESTING:
+  resting = connected but gated, dormant = not running); last-seen readouts; the toggle.
+- Tests: the predicate's truth table, two-phase activation incl. a member that never
+  connects, late anchoring, hold set/cleared, restart-starts-dormant.
