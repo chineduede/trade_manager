@@ -324,3 +324,70 @@ def test_the_pool_survives_unrelated_writes() -> None:
     # moment the account is unbinned.
     assert s.assign(A1, a) is None
     assert s.current().pool == {A1}
+
+
+def test_a_pending_join_lands_once_and_validates() -> None:
+    s = store()
+    a, _ = s.create("Bin A")
+    assert a is not None
+    assert s.propose_join(A1, a, 100.0) == "not flagged for the rotation"
+    assert s.set_pool(A1, True) is None
+    assert s.propose_join(A1, "gone", 100.0) == "that bin is gone"
+    assert s.propose_join(A1, a, 100.0) is None
+    assert s.propose_join(A1, a, 999.0) is None, "same target: the grace clock stands"
+    assert s.current().joins == ((A1, a, 100.0),)
+    assert s.complete_join(A1) is None
+    doc = s.current()
+    assert doc.bins[a].members == (A1,)
+    assert doc.joins == ()
+    assert doc.pool == {A1}, "the flag survives the landing; it matters again if unbinned"
+    assert s.complete_join(A1) == "no pending join"
+    assert s.propose_join(A1, a, 5.0) == "already in a bin"
+
+
+def test_a_new_target_rearms_the_join() -> None:
+    s = store()
+    a, _ = s.create("Bin A")
+    b, _ = s.create("Bin B")
+    assert a is not None and b is not None
+    assert s.set_pool(A1, True) is None
+    assert s.propose_join(A1, a, 100.0) is None
+    assert s.propose_join(A1, b, 200.0) is None
+    assert s.current().joins == ((A1, b, 200.0),)
+
+
+def test_the_veto_is_the_flag_withdrawal() -> None:
+    s = store()
+    a, _ = s.create("Bin A")
+    assert a is not None
+    assert s.set_pool(A1, True) is None
+    assert s.propose_join(A1, a, 100.0) is None
+    assert s.drop_join(A1) is None
+    assert s.current().joins == ()
+    assert s.current().pool == {A1}, "drop alone keeps the flag; the api unticks it too"
+    assert s.propose_join(A1, a, 100.0) is None
+    assert s.set_pool(A1, False) is None
+    doc = s.current()
+    assert doc.joins == ()
+    assert doc.pool == frozenset()
+
+
+def test_a_join_outrun_by_the_world_reads_as_gone() -> None:
+    s = store()
+    a, _ = s.create("Bin A")
+    b, _ = s.create("Bin B")
+    assert a is not None and b is not None
+    assert s.set_pool(A1, True) is None
+    assert s.set_pool(A2, True) is None
+    assert s.propose_join(A1, a, 100.0) is None
+    assert s.propose_join(A2, b, 100.0) is None
+    # A1 got binned by hand meanwhile: its join reads as gone, never a double add.
+    assert s.assign(A1, b) is None
+    assert [j[0] for j in s.current().joins] == [A2]
+    assert s.complete_join(A1) == "no pending join"
+    # Unbinning A1 later resurrects nothing: hand-binning killed its old join for good.
+    assert s.assign(A1, None) is None
+    assert [j[0] for j in s.current().joins] == [A2]
+    # The bin vanishing takes A2's join with it.
+    assert s.delete(b) is None
+    assert s.current().joins == ()

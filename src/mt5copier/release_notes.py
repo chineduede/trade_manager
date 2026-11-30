@@ -88,6 +88,16 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " too. The Guards, Prop accounts and Rotation pages stay as the across-"
             "accounts views of the same facts, and the rotation flag is what Set up"
             " bins… pre-picks.",
+            "With bins standing, the rotation flag now does the binning itself. Ticking"
+            " “joins the rotation” on an account's page places it — the lightest fitting"
+            " bin of its posture, same-firm accounts kept apart — and the join lands by"
+            " itself at the account's next flat moment, after a one-minute window to"
+            " change your mind. The Rotation page's new Joining card (and the account's"
+            " own page) shows every pending join; Dismiss is the veto and unticks the"
+            " flag, so nothing nags. A phase-2 account with no conservative bin to go to"
+            " waits and says why instead of being forced, and joins by itself the moment"
+            " a fitting bin exists. Moves between standing bins stay a proposal you"
+            " apply, and activating a bin stays your click, always.",
         ),
     ),
     (

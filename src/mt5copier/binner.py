@@ -372,6 +372,44 @@ def bootstrap(facts: dict[str, AccountFacts]) -> Layout:
     return Layout(groups=groups, notes=tuple(dict.fromkeys(notes)))
 
 
+def place(
+    bins: dict[str, Bin],
+    facts: dict[str, AccountFacts],
+    key: str,
+) -> tuple[str | None, str | None]:
+    """One flagged account into the standing bins: the lightest feasible bin of its
+    posture, firm anti-affinity honored with the one spelled relaxation. ``facts``
+    carries the binned accounts and the newcomer; the bins as they stand are the seed.
+    No bin of its posture at all is a refusal said in words -- the join waits until
+    one exists rather than putting a phase-2 account among phase-1 risk."""
+    f = facts[key]
+    assignment: dict[str, str] = {}
+    for bid, b in bins.items():
+        for k in b.members:
+            if k in facts:
+                assignment[k] = bid
+    group = [bid for bid, b in bins.items() if _postured(b) is f.conservative]
+    kind = "conservative" if f.conservative else "normal"
+    if not group:
+        return None, f"it belongs in a {kind} bin and none exists; make one"
+    want = 1 + sum(1 for k in assignment if facts[k].conservative is f.conservative)
+    cap = {bid: ceil(want / len(group)) + 1 for bid in group}
+    found = _lightest(key, bins, assignment, facts, cap)
+    note = None
+    if found is None:
+        found = _lightest(key, bins, assignment, facts, cap, allow_clash=True)
+        if found is not None and f.firm:
+            note = (
+                f"{f.firm} has more accounts than bins can separate; "
+                f"a shared bin is allowed and scored against"
+            )
+    if found is None:
+        # The caps count the newcomer, so this is belt and braces, bootstrap's way:
+        # the least-loaded bin of its posture rather than a dangling flag.
+        found = min(group, key=lambda bid: sum(1 for a in assignment.values() if a == bid))
+    return found, note
+
+
 def ordering(bins: dict[str, Bin], facts: dict[str, AccountFacts], active: str | None) -> list[str]:
     """Who trades next: the most idle bin first. A hot inactivity clock is fixed by
     reordering the rotation, never by rebinning. The live bin and empty bins sit out."""

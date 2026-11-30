@@ -170,6 +170,10 @@ in challenge phase at all.
    rotation ordering + the day-25 assertion (§5); trigger wiring (§6).
 4. **Circuit breakers**: per-bin period stop, retire flow, cooldown gate + confirm (§7).
 5. **Dormancy**: a resting bin's terminals are not running (§11). Stacked on phase 4.
+6. **Setup from nothing**: `binner.bootstrap()` + the Rotation page's Set up bins… —
+   bins laid out from a clean slate, inert until activation.
+7. **Self-maintaining membership**: the "joins the rotation" flag + pending joins with
+   a veto window (§12). Stacked on phase 6 and the Account tab.
 
 Each phase on its own branch off master, release notes line before merge, PR-only master,
 ask before merging (standing rules).
@@ -298,3 +302,42 @@ terminals exactly as built in phases 2–4.
   resting = connected but gated, dormant = not running); last-seen readouts; the toggle.
 - Tests: the predicate's truth table, two-phase activation incl. a member that never
   connects, late anchoring, hold set/cleared, restart-starts-dormant.
+
+## 12. Self-maintaining membership — the flag, the join, the veto (phase B)
+
+The 2026-11-29 decision said "rebin output is a proposal diff, never auto-applied."
+The user superseded it for **membership** on 2026-11-30: an account *designated* as
+joining the rotation (the Account tab's flag) should land in a bin by itself, with a
+possibility of veto. Moves between bins stay proposal-only; what automates is joining.
+
+### The model
+
+- **The flag is the consent.** "Joins the rotation" lives in the shared bins store
+  (`pool` row). Ticking it with bins standing computes a placement at once
+  (`binner.place`: lightest feasible bin of the account's posture, firm anti-affinity
+  with the one spelled relaxation) and records a **pending join** (`joins` row:
+  key → bin, since).
+- **The engine lands it** in its 2-second housekeeping tick, when (a) the veto window
+  has passed (60 s grace) and (b) the account's book reads flat — the handover's own
+  reading, ignorance is not flatness. A join with open copies waits for its flat
+  moment. Joining the live bin is safe by the late-anchor seam (anchored on first
+  sight); joining a resting bin simply rests it, and dormancy may then close the
+  terminal — the existing housekeeping diff handles both.
+- **The veto is withdrawal of the flag.** Dismiss (Account tab or the Rotation page's
+  Joining card) drops the pending join *and unticks the flag* — one source of truth,
+  nothing nags, re-ticking is fresh consent. No separate veto memory.
+- **No feasible home is said, not forced**: a phase-2 account with no conservative bin
+  waits with its reason in words, and joins by itself the moment a fitting bin exists
+  (the pages re-propose for any flagged, unbinned account each poll).
+- **Validity is structural**: the store's parse only surfaces joins whose bin stands,
+  whose key is unbinned and whose flag is up — a join overtaken by the world reads as
+  gone, and `complete_join` re-validates inside the write, multi-window safe.
+- **Activation stays a person's click, always.** Membership automates; trading never.
+
+### What it deliberately does not do
+
+- No auto-removal: unflagging a binned account is not a thing the UI offers — leaving
+  a bin is the Rotation page's explicit Unbin, under the orphaning rule as ever.
+- No auto-rebalancing: drift between bins remains Recompute's proposal diff.
+- No time-based application: "next flat moment" is the only trigger; nothing closes a
+  position to make a join land.

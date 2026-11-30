@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from . import shared_db
@@ -52,6 +53,7 @@ _CONFIG = "config"
 _ROTATION = "rotation"
 _PROPOSAL = "proposal"
 _POOL = "pool"
+_JOINS = "joins"
 """The fixed rows beside the bins. Bin ids are 8 hex characters, so none of these words
 can collide with one."""
 
@@ -112,6 +114,12 @@ class BinsDoc:
     them: the setup flow pre-picks these, and the self-maintaining binner (phase B)
     treats the flag as the membership consent. An account already in a bin is in the
     rotation by that fact; the flag matters before and between bins."""
+    joins: tuple[tuple[str, str, float], ...] = ()
+    """Pending joins -- ``(key, bin id, since)`` each: a flagged account the binner has
+    placed, applying at the account's next flat moment after a short grace. The grace
+    is the veto window: dismissing unticks the flag, so consent stays the one source
+    of truth and nothing nags. Only valid entries survive a read -- the bin standing,
+    the key flagged and still unbinned."""
     proposal: dict[str, object] | None = None
     """The rebinner's pending diff, as saved -- raw and display-validated, because it is
     advice for a person and never read back into the algorithm."""
@@ -169,6 +177,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
     dormancy = True
     rotation = Rotation()
     pool: frozenset[str] = frozenset()
+    joins_raw: list[tuple[str, str, float]] = []
     proposal: dict[str, object] | None = None
     for key, row in rows.items():
         if not isinstance(key, str) or not isinstance(row, dict):
@@ -181,6 +190,15 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
             keys = row.get("keys")
             if isinstance(keys, list):
                 pool = frozenset(k.strip() for k in keys if isinstance(k, str) and k.strip())
+            continue
+        if key == _JOINS:
+            for k, entry in row.items():
+                if not isinstance(k, str) or not k.strip() or not isinstance(entry, dict):
+                    continue
+                bid = entry.get("bid")
+                since = entry.get("since")
+                if isinstance(bid, str) and bid and isinstance(since, int | float):
+                    joins_raw.append((k.strip(), bid, float(since)))
             continue
         if key == _CONFIG:
             days = row.get("period_days")
@@ -247,6 +265,15 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         rotation = replace(rotation, waking=None, wake_deadline=None)
     if any(h not in bins for h in rotation.holds):
         rotation = replace(rotation, holds=tuple(h for h in rotation.holds if h in bins))
+    binned = {m for b in bins.values() for m in b.members}
+    joins = tuple(
+        (k, bid, since)
+        for k, bid, since in sorted(joins_raw)
+        # A join whose bin vanished, whose account got binned by hand, or whose flag
+        # was withdrawn is over -- read as gone rather than applied against the world
+        # that moved on.
+        if bid in bins and k not in binned and k in pool
+    )
     return BinsDoc(
         bins=bins,
         rotation=rotation,
@@ -255,6 +282,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         cooldown_days=cooldown,
         dormancy=dormancy,
         pool=pool,
+        joins=joins,
         proposal=proposal,
     )
 
@@ -344,6 +372,10 @@ class BinStore:
             if doc.rotation.active == bid:
                 return f"{b.name} is live; activate another bin or stop the rotation first"
             self._db.drop("bins", bid)
+            if any(t[1] == bid for t in doc.joins):
+                # A pending join aimed at the deleted bin dies with it; the pages
+                # re-propose a fresh placement for the still-flagged account.
+                self._db.put("bins", _JOINS, self._joins_row(t for t in doc.joins if t[1] != bid))
         self._stamp = None
         log.info("bin %r deleted; %d account(s) unbinned", b.name, len(b.members))
         return None
@@ -389,6 +421,11 @@ class BinStore:
                 self._db.put(
                     "bins", bid, self._row(replace(target, members=(*target.members, key)))
                 )
+            if bid is not None and any(t[0] == key for t in doc.joins):
+                # Binning by hand supersedes the automation's plan: the pending join
+                # dies here rather than resurfacing with a stale target if the account
+                # is ever unbinned again (a fresh placement is proposed then).
+                self._db.put("bins", _JOINS, self._joins_row(t for t in doc.joins if t[0] != key))
         self._stamp = None
         return None
 
@@ -489,8 +526,8 @@ class BinStore:
 
     def set_pool(self, key: str, on: bool) -> str | None:
         """Flag one account as joining the rotation (or withdraw it), from its own page.
-        Idempotent; the flag is advice to the setup flow and the self-maintaining binner,
-        so no state beyond membership in the set is kept."""
+        Idempotent. Withdrawing the flag takes any pending join with it: the flag is the
+        consent, and the veto is exactly its withdrawal."""
         key = key.strip()
         if not key:
             return "that is not an account"
@@ -501,6 +538,62 @@ class BinStore:
                 return None
             keys = doc.pool | {key} if on else doc.pool - {key}
             self._db.put("bins", _POOL, {"keys": sorted(keys)})
+            if not on and any(t[0] == key for t in doc.joins):
+                self._db.put("bins", _JOINS, self._joins_row(t for t in doc.joins if t[0] != key))
+        self._stamp = None
+        return None
+
+    @staticmethod
+    def _joins_row(joins: Iterable[tuple[str, str, float]]) -> dict[str, object]:
+        return {k: {"bid": bid, "since": since} for k, bid, since in joins}
+
+    def propose_join(self, key: str, bid: str, now: float) -> str | None:
+        """Record one flagged account's pending join: the engine applies it at the
+        account's next flat moment after the grace. Idempotent for the same target --
+        the grace clock never restarts by itself; a new target re-arms it."""
+        key = key.strip()
+        if not key:
+            return "that is not an account"
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            if key not in doc.pool:
+                return "not flagged for the rotation"
+            if doc.bin_of(key) is not None:
+                return "already in a bin"
+            if bid not in doc.bins:
+                return "that bin is gone"
+            if any(k == key and b == bid for k, b, _ in doc.joins):
+                return None
+            kept = [t for t in doc.joins if t[0] != key]
+            kept.append((key, bid, now))
+            self._db.put("bins", _JOINS, self._joins_row(kept))
+        self._stamp = None
+        return None
+
+    def complete_join(self, key: str) -> str | None:
+        """The pending join's landing, at the account's flat moment: membership moves
+        and the entry goes, in one change. Validity is re-read inside it (the parse
+        only surfaces joins whose bin stands, key is unbinned and flag is up), so a
+        join overtaken by another window is a quiet refusal, never a double write."""
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            found = [t for t in doc.joins if t[0] == key]
+            if not found:
+                return "no pending join"
+            _, bid, _ = found[0]
+            target = doc.bins[bid]
+            self._db.put("bins", bid, self._row(replace(target, members=(*target.members, key))))
+            self._db.put("bins", _JOINS, self._joins_row(t for t in doc.joins if t[0] != key))
+        self._stamp = None
+        log.info("account %s joined bin %r at its flat moment", key, target.name)
+        return None
+
+    def drop_join(self, key: str) -> str | None:
+        with self._db.change(shared_db.BINS):
+            doc = self._read()
+            if not any(t[0] == key for t in doc.joins):
+                return None
+            self._db.put("bins", _JOINS, self._joins_row(t for t in doc.joins if t[0] != key))
         self._stamp = None
         return None
 

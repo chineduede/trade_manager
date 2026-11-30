@@ -3289,3 +3289,67 @@ def test_a_shallower_dip_does_not_trip_the_stop(engine: Engine) -> None:
     with engine._lock:
         engine._bin_breaker(time.time())
     assert not bins.current().rotation.retired
+
+
+# --- pending joins land at flat moments ------------------------------------------------------
+
+
+def test_a_pending_join_lands_when_flat_and_waits_while_not(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    assert bins.set_pool(key, True) is None
+    long_ago = time.time() - 3600.0
+    assert bins.propose_join(key, bid, long_ago) is None
+    # The slave holds a position: the join waits for its flat moment.
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(pos(),),
+        pending_orders=(),
+    )
+    with engine._lock:
+        engine._apply_joins(bins.current())
+    assert bins.current().bin_of(key) is None, "open copies: not flat, not landed"
+    # Flat now, the veto window long past: it lands, and the pending entry goes.
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+    )
+    with engine._lock:
+        engine._apply_joins(bins.current())
+    doc = bins.current()
+    found = doc.bin_of(key)
+    assert found is not None and found[0] == bid
+    assert doc.joins == ()
+
+
+def test_the_veto_window_holds_a_fresh_join_back(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    assert bins.set_pool(key, True) is None
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+    )
+    assert bins.propose_join(key, bid, time.time()) is None
+    with engine._lock:
+        engine._apply_joins(bins.current())
+    assert bins.current().bin_of(key) is None, "inside the grace, the veto window stands"

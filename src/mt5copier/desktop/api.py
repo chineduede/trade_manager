@@ -2183,6 +2183,9 @@ class DesktopApi:
                 "live": bins_doc.rotation.active == bid and not bins_doc.rotation.retired,
                 "resting": bins_doc.resting(key),
             }
+        joining = None
+        if bin_row is None and key in bins_doc.pool and bins_doc.bins:
+            joining = self._pool_join_state(key, bins_doc, time.time())
         return {
             "ok": True,
             "name": name,
@@ -2194,6 +2197,7 @@ class DesktopApi:
                 "bin": bin_row,
                 "pool": key in bins_doc.pool,
                 "rotationOn": bins_doc.rotation.active is not None,
+                "joining": joining,
             },
             "guards": guards,
         }
@@ -2692,6 +2696,17 @@ class DesktopApi:
                 }
             )
         binnable.sort(key=lambda a: str(a["name"]).casefold())
+        # The pending joins: flagged accounts the binner has placed, landing at their
+        # flat moments once the veto window passes. Every flagged, unbinned account
+        # gets its reading here -- one that cannot be placed is said in words.
+        joins: list[dict[str, Any]] = []
+        if doc.bins:
+            for a in binnable:
+                if not a["pool"]:
+                    continue
+                state = self._pool_join_state(str(a["key"]), doc, now)
+                if state is not None:
+                    joins.append({"key": a["key"], "name": a["name"], **state})
         due = (
             rot.active is not None
             and rot.activated_at is not None
@@ -2763,6 +2778,7 @@ class DesktopApi:
         return {
             "bins": rows,
             "binnable": binnable,
+            "joins": joins,
             "order": order_out,
             "warnings": warnings,
             "proposal": proposal,
@@ -2828,16 +2844,67 @@ class DesktopApi:
             said += "; not " + "; ".join(refused)
         return _ok(said)
 
+    def _place_pool(
+        self, key: str, doc: bins_mod.BinsDoc, now: float
+    ) -> tuple[str | None, str | None]:
+        """Where a flagged account would land in the standing bins: ``binner.place``
+        over the binned accounts' facts plus the newcomer's. Returns (bin id, note)."""
+        facts = self._bin_facts(doc, now)
+        prop = self._prop_store.current()
+        facts[key] = self._account_facts(key, prop, now)
+        return binner.place(doc.bins, facts, key)
+
+    def _pool_join_state(
+        self, key: str, doc: bins_mod.BinsDoc, now: float
+    ) -> dict[str, Any] | None:
+        """The pending-join reading for one flagged, unbinned account, proposing the
+        join if none is recorded yet -- the flag may predate the bins, or a join's bin
+        may have vanished -- so the engine can land it whichever page is open. A
+        placement with no feasible home comes back as a note in words, not a join."""
+        join = next((j for j in doc.joins if j[0] == key), None)
+        if join is None:
+            bid, note = self._place_pool(key, doc, now)
+            if bid is None:
+                return {"bin": None, "since": None, "note": note}
+            if self._bin_store.propose_join(key, bid, now) is not None:
+                return None
+            join = (key, bid, now)
+        b = doc.bins.get(join[1])
+        return {"bin": b.name if b else None, "since": join[2], "note": None}
+
     def bins_pool(self, key: str, on: bool) -> dict[str, Any]:
-        """The "joins the rotation" flag, flipped from the account's own page. Advice
-        to the setup flow (pre-picked there) and consent for the self-maintaining
-        binner; an account already binned is in the rotation by that fact."""
-        why = self._bin_store.set_pool(str(key), bool(on))
+        """The "joins the rotation" flag, flipped from the account's own page. Ticking
+        it with bins standing places the account at once and records the pending join
+        the engine lands at the account's next flat moment -- that wait is the veto
+        window. Unticking is the veto itself and takes any pending join with it."""
+        key = str(key)
+        why = self._bin_store.set_pool(key, bool(on))
         if why is not None:
             return _no(why)
+        if not on:
+            return _ok("flag withdrawn — it stays out of the rotation")
+        doc = self._bin_store.current()
+        if not doc.bins:
+            return _ok("in the rotation pool — Set up bins… on the Rotation page pre-picks it")
+        if doc.bin_of(key) is not None:
+            return _ok("already in a bin — it is in the rotation by that fact")
+        state = self._pool_join_state(key, doc, time.time())
+        if state is None:
+            return _ok("flagged — the Rotation page says where it lands")
+        if state["bin"] is None:
+            return _ok(f"flagged — waiting: {state['note']}")
         return _ok(
-            "in the rotation pool — Set up bins pre-picks it" if on else "out of the rotation pool"
+            f"joins ‘{state['bin']}’ at its next flat moment — "
+            "Dismiss (here or on the Rotation page) keeps it out"
         )
+
+    def bins_dismiss_join(self, key: str) -> dict[str, Any]:
+        """The veto: the pending join goes and the flag with it, so consent stays the
+        one source of truth and nothing re-proposes until the flag is ticked again."""
+        key = str(key)
+        self._bin_store.drop_join(key)
+        self._bin_store.set_pool(key, False)
+        return _ok("dismissed — its rotation flag is off again")
 
     def bins_setup(self, keys: list[str]) -> dict[str, Any]:
         """Bins from nothing: the chosen accounts are laid out by the binner's own

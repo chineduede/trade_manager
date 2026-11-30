@@ -3979,6 +3979,7 @@ function renderBins() {
   });
   warn.hidden = !(live.warnings || []).length;
   renderBinsProposal(live);
+  renderBinsJoins(live);
   var list = $('bins-list');
   list.textContent = '';
   live.bins.forEach(function (b) { list.appendChild(binCard(b, rot)); });
@@ -4109,6 +4110,68 @@ function agoWord(ts) {
   if (s < 5400) return Math.round(s / 60) + ' min ago';
   if (s < 129600) return Math.round(s / 3600) + ' h ago';
   return Math.round(s / 86400) + ' d ago';
+}
+
+function renderBinsJoins(live) {
+  // Flagged accounts the binner has placed: each lands in its bin at its next flat
+  // moment, once the short veto window passes. Dismiss is the veto — it unticks the
+  // account's "joins the rotation" flag, so nothing re-proposes until it is ticked
+  // again on the account's own page.
+  var box = $('bins-joins');
+  var joins = live.joins || [];
+  if (!joins.length) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  box.textContent = '';
+  var head = document.createElement('div');
+  head.className = 'prop-head';
+  var name = document.createElement('span');
+  name.className = 'prop-name';
+  name.textContent = 'Joining';
+  head.appendChild(name);
+  var sub = document.createElement('span');
+  sub.className = 'muted small';
+  sub.textContent = joins.length + ' flagged account' + (joins.length === 1 ? '' : 's')
+    + ' — each lands at its own flat moment; Dismiss unticks its flag';
+  head.appendChild(sub);
+  box.appendChild(head);
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  joins.forEach(function (j) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage';
+    var tag = document.createElement('span');
+    tag.className = 'prop-stage-tag ' + (j.bin ? 'green' : 'yellow');
+    tag.textContent = j.bin ? '→ join' : '… waiting';
+    row.appendChild(tag);
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = j.name;
+    if (j.name !== j.key) who.dataset.tip = j.key;
+    row.appendChild(who);
+    var said = document.createElement('span');
+    said.className = 'muted small';
+    said.textContent = j.bin
+      ? '→ ' + j.bin + ' at its next flat moment'
+      : (j.note || 'no feasible bin yet');
+    row.appendChild(said);
+    var space = document.createElement('span');
+    space.className = 'toolbar-space';
+    row.appendChild(space);
+    var dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'plain-btn';
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', function () {
+      bact(api().bins_dismiss_join(j.key));
+    });
+    row.appendChild(dismiss);
+    rows.appendChild(row);
+  });
+  box.appendChild(rows);
 }
 
 function renderBinsProposal(live) {
@@ -5565,6 +5628,28 @@ function renderHubRotation(live, readOnly) {
     box.appendChild(go);
     return;
   }
+  var j = r.joining;
+  if (j) {
+    if (j.bin) {
+      box.appendChild(cardLine('', 'Joining ‘' + j.bin + '’ at its next flat moment.'));
+      box.appendChild(cardLine('field-note muted',
+        'The join lands once its book is flat and a short grace has passed. '
+        + 'Dismiss keeps it out and unticks the flag.'));
+    } else {
+      box.appendChild(cardLine('', 'Flagged — waiting: '
+        + (j.note || 'no feasible bin yet') + '.'));
+      box.appendChild(cardLine('field-note muted',
+        'It joins by itself the moment a fitting bin exists. '
+        + 'Dismiss keeps it out and unticks the flag.'));
+    }
+    var jacts = document.createElement('div');
+    jacts.className = 'ah-acts';
+    jacts.appendChild(hubBtn('Dismiss', function () {
+      aact(api().bins_dismiss_join(live.key));
+    }, readOnly));
+    box.appendChild(jacts);
+    return;
+  }
   var wrap = document.createElement('div');
   wrap.className = 'tick-wrap';
   var tick = document.createElement('input');
@@ -5580,8 +5665,9 @@ function renderHubRotation(live, readOnly) {
   wrap.appendChild(label);
   box.appendChild(wrap);
   box.appendChild(cardLine('field-note muted',
-    'Set up bins on the Rotation page pre-picks flagged accounts; an account already '
-    + 'in a bin is in the rotation by that fact.'));
+    'With bins standing, ticking this places the account and it joins at its next '
+    + 'flat moment — a short window to dismiss. Before any bins exist, Set up bins… '
+    + 'on the Rotation page pre-picks flagged accounts.'));
   tick.addEventListener('change', function () {
     aact(api().bins_pool(live.key, tick.checked));
   });

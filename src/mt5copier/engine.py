@@ -2171,11 +2171,43 @@ class Engine:
             return False
         return True
 
+    _JOIN_GRACE_S = 60.0
+    """The veto window on a pending join: how long after it is proposed the engine
+    waits before landing it at the account's flat moment. Long enough to dismiss a
+    tick made in error, short enough that the flag feels like it did something."""
+
+    def _apply_joins(self, doc: BinsDoc) -> bool:
+        """Land any pending join whose veto window has passed and whose account's book
+        is flat right now: the flagged account slips into its bin without a click.
+        Flatness is read the handover's way -- ignorance is not flatness -- so a join
+        with open copies, or an unreadable book, simply waits for its flat moment.
+        The store re-validates inside the write, so a join overtaken by another window
+        is a quiet refusal. Returns whether any landed. Caller holds the lock."""
+        now = time.time()
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        landed = False
+        for key, _bid, since in doc.joins:
+            if now - since < self._JOIN_GRACE_S:
+                continue
+            tid = accounts.get(key)
+            if tid is None:
+                continue
+            if self._slave_book_open(tid) is not False:
+                continue
+            if self._bins.complete_join(key) is None:
+                landed = True
+        return landed
+
     def _bins_housekeeping(self) -> None:
         """The rotation's slow tick, piggybacked on the drain loop like the claims
-        retry: finish a wake in flight, anchor live-bin members that connected late,
-        and re-run sync() whenever the dormant set changed -- the one seam that opens
-        and closes terminals as the wheel turns."""
+        retry: finish a wake in flight, land pending joins at their flat moments,
+        anchor live-bin members that connected late, and re-run sync() whenever the
+        dormant set changed -- the one seam that opens and closes terminals as the
+        wheel turns."""
         if time.monotonic() < self._bins_tick_at:
             return
         self._bins_tick_at = time.monotonic() + 2.0
@@ -2183,6 +2215,8 @@ class Engine:
         with self._lock:
             doc = self._bins.current()
             if doc.rotation.waking is not None and self._finish_wake(doc):
+                doc = self._bins.current()
+            if doc.joins and self._apply_joins(doc):
                 doc = self._bins.current()
             rot = doc.rotation
             if rot.active is not None and not rot.retired and rot.waking is None:
