@@ -1489,6 +1489,7 @@ function renderTerminals() {
     var name = document.createElement('span');
     name.className = 'hname';
     name.textContent = p.name;
+    name.title = p.name;
     row.appendChild(name);
     var role = document.createElement('span');
     role.className = 'hrole';
@@ -1497,6 +1498,7 @@ function renderTerminals() {
     var acct = document.createElement('span');
     acct.className = 'hacct mono';
     acct.textContent = p.account || 'not logged in';
+    if (p.account) acct.title = p.account;
     row.appendChild(acct);
     var space = document.createElement('span');
     space.className = 'tcard-space';

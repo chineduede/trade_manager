@@ -462,11 +462,19 @@ body.dragging-terminals .zone-cue { display: inline-block; }
 #hidden-menu .hmenu-foot { padding: 8px 14px 2px; font-size: 12px; color: var(--faint); }
 #hidden-menu .hmenu-hr { height: 1px; background: var(--hairline); }
 .hidden-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; }
-.hidden-row .hname { font-weight: 600; white-space: nowrap; }
+.hidden-row .hname {
+  font-weight: 600; white-space: nowrap;
+  /* A cTrader entry's name carries broker + kind + login and outgrows the flyout; without
+     min-width:0 a flex item never shrinks below that, and the whole row — Unhide included —
+     slid out past the menu's edge. */
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
 .hidden-row .hrole { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
 .hidden-row .hacct {
   font-size: 12px; color: var(--faint); min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* The login repeats what the name already says, so this column gives way first. */
+  flex-shrink: 4;
 }
 #hidden-menu button.linklike {
   height: auto; padding: 0; background: transparent;

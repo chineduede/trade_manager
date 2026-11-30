@@ -301,6 +301,51 @@ def test_merge_keeps_vanished_terminals(tmp_path: Path) -> None:
     assert cfg.terminals[TID_A].risk_percent == 2.0
 
 
+def test_merge_drops_an_unassigned_terminal_whose_data_folder_is_gone(tmp_path: Path) -> None:
+    """Deleted from the machine entirely: no data folder under the root means the terminal
+    is not coming back, and an unassigned card for it would sit in DETECTED forever."""
+    cfg = AppConfig(
+        terminals={TID_A: TerminalConfig(terminal_id=TID_A, last_login=111, last_server="A-Demo")}
+    )
+    merge_discovery(cfg, [], terminal_root=tmp_path)
+    assert TID_A not in cfg.terminals
+
+
+def test_merge_keeps_a_vanished_terminal_whose_data_folder_remains(tmp_path: Path) -> None:
+    """The exe going missing is the mid-upgrade case the keep exists for: the data folder
+    still on disk says the terminal is coming back."""
+    (tmp_path / TID_A).mkdir()
+    cfg = AppConfig(terminals={TID_A: TerminalConfig(terminal_id=TID_A)})
+    merge_discovery(cfg, [], terminal_root=tmp_path)
+    assert TID_A in cfg.terminals
+
+
+def test_merge_never_drops_an_assigned_terminal(tmp_path: Path) -> None:
+    """A role'd entry holds the user's settings and possibly copies; whatever the disk
+    says, deleting it is the user's move (unassign first), never a sweep's."""
+    cfg = AppConfig(
+        terminals={TID_A: TerminalConfig(terminal_id=TID_A, role=Role.SLAVE, risk_percent=2.0)}
+    )
+    merge_discovery(cfg, [], terminal_root=tmp_path)
+    assert cfg.terminals[TID_A].risk_percent == 2.0
+
+
+def test_merge_prune_leaves_ctrader_entries_alone(tmp_path: Path) -> None:
+    """cTrader entries have no data folder under the MT5 root; the prune must not eat them."""
+    tid = "CTRADER:123"
+    cfg = AppConfig(terminals={tid: TerminalConfig(terminal_id=tid, ctrader_account_id=123)})
+    merge_discovery(cfg, [], terminal_root=tmp_path)
+    assert tid in cfg.terminals
+
+
+def test_merge_prune_skips_a_sweep_whose_root_is_unreadable(tmp_path: Path) -> None:
+    """No root, no verdicts: if the whole MetaQuotes folder cannot be read this sweep,
+    nothing can be told apart from deleted, so nothing is dropped."""
+    cfg = AppConfig(terminals={TID_A: TerminalConfig(terminal_id=TID_A)})
+    merge_discovery(cfg, [], terminal_root=tmp_path / "missing")
+    assert TID_A in cfg.terminals
+
+
 def test_merge_does_not_null_exe_when_missing(tmp_path: Path) -> None:
     """If discovery cannot see the exe this pass, keep the last known good path."""
     exe = tmp_path / "B" / "terminal64.exe"

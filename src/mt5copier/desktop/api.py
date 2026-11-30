@@ -1210,13 +1210,17 @@ class DesktopApi:
         before = set(self._cfg.terminals)
         config_mod.merge_discovery(self._cfg, found)
         config_mod.fold_ctrader_accounts(self._cfg)
-        new = set(self._cfg.terminals) - before
+        after = set(self._cfg.terminals)
+        new = after - before
+        gone = before - after
         why = self._persist()
         if why is not None:
             return _no(why)
         message = f"{len(found)} terminals found"
         if new:
             message += f", {len(new)} new"
+        if gone:
+            message += f", {len(gone)} removed from this machine"
         return _ok(message + ".")
 
     # --- account login ------------------------------------------------------------------------

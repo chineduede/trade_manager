@@ -36,10 +36,10 @@ from pydantic import (
 )
 
 from . import shared_db
-from .discovery import DiscoveredTerminal
+from .discovery import DiscoveredTerminal, is_instance_id
 from .json_store import quarantine, write_json
 from .logging_setup import get_logger
-from .paths import config_path
+from .paths import config_path, mt5_terminal_root
 
 log = get_logger(__name__)
 
@@ -810,13 +810,27 @@ def _migrate(raw: dict[str, object]) -> dict[str, object]:
     return raw
 
 
-def merge_discovery(cfg: AppConfig, discovered: list[DiscoveredTerminal]) -> AppConfig:
+def merge_discovery(
+    cfg: AppConfig,
+    discovered: list[DiscoveredTerminal],
+    terminal_root: Path | None = None,
+) -> AppConfig:
     """Fold a discovery sweep into existing config without clobbering user choices.
 
     Refreshes only the facts discovery owns (label, exe path, last login/server). Roles,
-    sizing and filters are the user's and are left alone. Terminals that have disappeared are
-    *kept* rather than deleted -- a terminal mid-upgrade should not silently lose its risk
-    settings -- but they will report as unusable in the UI.
+    sizing and filters are the user's and are left alone. A terminal whose *exe* has
+    disappeared is kept -- a terminal mid-upgrade should not silently lose its risk
+    settings -- and reports as unusable in the UI; its data folder still being on disk is
+    what says it is coming back. A terminal whose *data folder* is gone was deleted from
+    the machine (even MT5's uninstaller leaves the data folder behind), so an unassigned
+    entry for it is dropped rather than shown forever as a card nothing can connect to.
+    Its account's tuning lives on in the machine-wide bank (every deliberate save put it
+    there), so a reinstall comes back tuned. An entry
+    with a role is never silently deleted, whatever the disk says: its settings and
+    copies are the user's to unassign, and until then its card reports the problem.
+
+    ``terminal_root`` is the MetaQuotes terminal root to check data folders under; tests
+    pass one, the app's callers leave it on the real root.
     """
     for d in discovered:
         existing = cfg.terminals.get(d.terminal_id)
@@ -876,6 +890,33 @@ def merge_discovery(cfg: AppConfig, discovered: list[DiscoveredTerminal]) -> App
                         d.terminal_id[:8],
                         now,
                     )
+
+    # The prune the docstring describes. Guarded on the root existing at all: if the
+    # whole MetaQuotes folder is unreadable this sweep, nothing can be told apart and
+    # nothing is dropped.
+    root = terminal_root if terminal_root is not None else mt5_terminal_root()
+    if root.is_dir():
+        seen = {d.terminal_id for d in discovered}
+        for tid, tcfg in list(cfg.terminals.items()):
+            if (
+                tid in seen
+                or tcfg.role is not Role.UNASSIGNED
+                or not is_instance_id(tid)
+                or (root / tid).is_dir()
+            ):
+                continue
+            # Deliberately no remember_policy here: that call is only safe where the
+            # entry's settings are by construction the account's latest (a save, or the
+            # moment before a switch). A dead terminal's entry can lag the bank, and
+            # every deliberate save banked already -- the account's tuning survives in
+            # ``account_policies`` and restore_policy dresses any reinstall with it.
+            del cfg.terminals[tid]
+            log.info(
+                "terminal %s (%s) is gone from this machine; its entry is dropped, "
+                "its account's settings stay banked",
+                tcfg.label,
+                tid[:8],
+            )
     return cfg
 
 
