@@ -92,6 +92,7 @@ class SkipReason(StrEnum):
     STOP_LIMIT_UNSUPPORTED = "stop-limit orders carry two prices and are not mirrored"
     NOTHING_TO_SEND = "the slave's own order fills by itself"
     PAUSED = "this slave is paused: it takes no new trades"
+    BIN_RESTS = "its bin is resting: new trades wait for the bin's turn"
     GUARD_HOLDS = "a guard is holding this slave back: it takes no new trades"
     GUARD_NEEDS_STOP = "a guard requires a stop loss, and this trade has none"
     GUARD_RISK = "this slave risks more on a trade than a guard allows"
@@ -464,6 +465,14 @@ def _paused_reason(cfg: TerminalConfig) -> SkipReason | None:
     return SkipReason.PAUSED if cfg.paused else None
 
 
+def _resting_reason(resting: bool) -> SkipReason | None:
+    """The bin rotation's gate, with exactly a pause's reach: a resting bin's slave takes
+    no new trades, while everything it already holds goes on being managed -- which is why
+    a bin handover can never orphan a copy. After the pause in the chain: the pause is the
+    person's own hand on this one slave, the sharper thing to report when both hold."""
+    return SkipReason.BIN_RESTS if resting else None
+
+
 def _filter_reason(master_symbol: str, cfg: TerminalConfig) -> SkipReason | None:
     """Whitelist/blacklist are matched against the *master* symbol -- the name the user sees
     on the master when they type the filter, not the broker-mangled slave name."""
@@ -557,6 +566,7 @@ def reconcile_slave(
     excluded: Collection[int] = (),
     gate: GuardGate | None = None,
     master_manages: bool = True,
+    resting: bool = False,
     master_order_tickets: Collection[int] = (),
 ) -> list[Action]:
     """Derive the intended actions for one slave. Pure and order-deterministic.
@@ -628,6 +638,7 @@ def reconcile_slave(
             # report when both apply.
             reason = (
                 _paused_reason(cfg)
+                or _resting_reason(resting)
                 or _guard_reason(gate, slave_sl, sizing, p.symbol)
                 or _filter_reason(p.symbol, cfg)
                 or sizing.skip_reason
@@ -781,6 +792,7 @@ def reconcile_slave_orders(
     excluded: Collection[int] = (),
     gate: GuardGate | None = None,
     master_manages: bool = True,
+    resting: bool = False,
 ) -> list[Action]:
     """Derive the intended pending-order actions for one slave. Pure, like its sibling.
 
@@ -795,7 +807,7 @@ def reconcile_slave_orders(
     assumption in this module that cannot be proven without a terminal, so it is worth
     confirming in a dry run before anything acts on it.
     """
-    resting = {o.ticket: o for o in master_orders if o.type.is_pending}
+    resting_orders = {o.ticket: o for o in master_orders if o.type.is_pending}
     copied_by_ticket = {c.master_ticket: c for c in copied}
     position_tickets = set(master_position_tickets)
     out: list[Action] = []
@@ -803,7 +815,7 @@ def reconcile_slave_orders(
     # --- gone from the master's order list --------------------------------------------------
     for ticket in sorted(copied_by_ticket):
         stale = copied_by_ticket[ticket]
-        if ticket in resting and not stale.guard_close:
+        if ticket in resting_orders and not stale.guard_close:
             continue
         # A guard cancelling the copy cancels it, whether the master's rests on or filled.
         filled = ticket in position_tickets and not stale.guard_close
@@ -825,8 +837,8 @@ def reconcile_slave_orders(
         )
 
     # --- resting on the master --------------------------------------------------------------
-    for ticket in sorted(resting):
-        o = resting[ticket]
+    for ticket in sorted(resting_orders):
+        o = resting_orders[ticket]
         slave_symbol = map_symbol(o.symbol, cfg)
         c = copied_by_ticket.get(ticket)
         # As for a position: a resting copy keeps the reversal it was placed with. Read off
@@ -843,6 +855,7 @@ def reconcile_slave_orders(
             sizing = _choose_sizing(slave_sl, cfg)
             reason = (
                 _paused_reason(cfg)
+                or _resting_reason(resting)
                 or (None if cfg.copy_pending else SkipReason.PENDING_DISABLED)
                 or _guard_reason(gate, slave_sl, sizing, o.symbol)
                 or _filter_reason(o.symbol, cfg)
@@ -1200,6 +1213,9 @@ class SlaveLink:
     master_manages: bool = True
     """Whether the master manages the trades this slave opens now: see
     :meth:`mt5copier.config.AppConfig.manages`."""
+    resting: bool = False
+    """Whether this slave's account sits in a resting bin (:mod:`mt5copier.bins`): new
+    trades are declined pause-style while everything held keeps being managed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1547,6 +1563,7 @@ class CopyLedger:
                 excluded=excluded_orders,
                 gate=link.gate,
                 master_manages=link.master_manages,
+                resting=link.resting,
             )
             for action in self._emit(
                 order_actions, fresh, simulate=simulate, dispatchable=dispatchable, now=now
@@ -1564,6 +1581,7 @@ class CopyLedger:
                     excluded=excluded,
                     gate=link.gate,
                     master_manages=link.master_manages,
+                    resting=link.resting,
                     # So a market-fallback copy -- a believed position whose master still
                     # rests -- is not read as "gone from the master" and closed.
                     master_order_tickets={o.ticket for o in master_orders if o.type.is_pending},

@@ -1014,6 +1014,19 @@ function noteProblemEvents(events) {
   });
 }
 
+// The rotation backstop's loud half: accounts drifting toward a prop firm's 30-day
+// inactivity rule get one warning toast at startup (the poll carries it for its first two
+// minutes; the seen set keeps it to one). After that the cards' IDLE pills carry it.
+function noteIdleEvents(events) {
+  var seen = S.idleSeen || {};
+  S.idleSeen = {};
+  events.forEach(function (e) { S.idleSeen[e.key] = true; });
+  events.forEach(function (e) {
+    if (seen[e.key]) return;
+    toast(e.text, 'warn', 12000);
+  });
+}
+
 function breakevenFlow(r) {
   // The BE button's dialog: empty means now (the button's old immediate move), a price
   // arms it — the book moves the stop to the entry when the feed touches the price, and
@@ -1255,6 +1268,7 @@ function poll() {
     S.live = live;
     noteGuardEvents(live.guardEvents || []);
     noteProblemEvents(live.problemEvents || []);
+    noteIdleEvents(live.idleEvents || []);
     renderShell();
     renderBook();
     if (S.mode === 'modify' && S.modRow) {
@@ -1328,7 +1342,7 @@ var T = {
 var modalOnConfirm = null;
 var modalOnClose = null;
 
-var PAGES = ['trading', 'terminals', 'guards', 'prop', 'news', 'history', 'settings', 'help', 'tdetail'];
+var PAGES = ['trading', 'terminals', 'guards', 'prop', 'bins', 'news', 'history', 'settings', 'help', 'tdetail'];
 
 // --- the page polls, registered once ------------------------------------------------------
 // Every nav page polls the same way: nothing while the page is elsewhere, else ask the
@@ -1475,6 +1489,7 @@ function renderTerminals() {
     var name = document.createElement('span');
     name.className = 'hname';
     name.textContent = p.name;
+    name.title = p.name;
     row.appendChild(name);
     var role = document.createElement('span');
     role.className = 'hrole';
@@ -1483,6 +1498,7 @@ function renderTerminals() {
     var acct = document.createElement('span');
     acct.className = 'hacct mono';
     acct.textContent = p.account || 'not logged in';
+    if (p.account) acct.title = p.account;
     row.appendChild(acct);
     var space = document.createElement('span');
     space.className = 'tcard-space';
@@ -1701,6 +1717,12 @@ function terminalCard(c, live) {
   el.setAttribute('aria-label', c.name);
   var dotTone = { good: 'green', warning: 'yellow', serious: 'red', critical: 'red' }[c.tier] || '';
   var head = cardHead(c, dotTone);
+  // The inactivity clock speaks up only once it is worth hearing (3 weeks without a
+  // fill); a quietly resting account stays a quiet card.
+  if (c.idleTier) head.appendChild(pill('IDLE ' + c.idleDays + 'D', c.idleTier));
+  // Why this slave takes no new trades, said where its trades would show: its bin is
+  // waiting for its turn on the Rotation page.
+  if (c.resting) head.appendChild(pill('RESTING', 'blue'));
 
   if (c.role === 'unassigned') {
     // A detected terminal: what it is and whether it could connect, nothing more.
@@ -2852,6 +2874,17 @@ function gact(promise) {
   pageAct(promise, G, pollGuards);
 }
 
+function gx() {
+  // Which page is driving the guard flows right now: the Guards page's own state, or
+  // the terminal detail page's Account tab, acting on ITS terminal and refreshing ITS
+  // poll. Each flow captures this once at its top, so an open modal never changes
+  // horses mid-flight.
+  if (S.page === 'tdetail' && AH.live && AH.live.guards) {
+    return { tid: D.tid, live: AH.live.guards, act: aact };
+  }
+  return { tid: G.tid, live: G.live, act: gact };
+}
+
 function renderGuards() {
   var live = G.live;
   if (!live) return;
@@ -2890,11 +2923,6 @@ function renderGuards() {
   if (!live.hasAccount) {
     notes.push("this terminal's account is not known yet: connect it once, then its rules can be set");
   } else {
-    if (live.prop) {
-      notes.push('prop account ‘' + live.prop.name + '’ — these are its rules, read by '
-        + 'every linked stage; this login is stage ' + live.prop.stage + ' of ' + live.prop.stages
-        + (live.prop.current ? '' : ' (a closed stage)'));
-    }
     if (!live.enabled) notes.push('ALL OFF — every rule is ignored until All on is ticked again');
     if (!live.isSlave) {
       notes.push('not copying as a slave yet — the rules stay with the account and act from '
@@ -3197,7 +3225,7 @@ function confirmModal(title, said, go, danger, fn) {
 }
 
 function addRuleFlow() {
-  var live = G.live;
+  var live = gx().live;
   if (!live || !live.hasAccount) {
     toast("this terminal's account is not known yet: connect it once", 'bad');
     return;
@@ -3218,7 +3246,7 @@ function addRuleFlow() {
 }
 
 function templatesFlow() {
-  var live = G.live;
+  var live = gx().live;
   if (!live || !live.hasAccount) {
     toast("this terminal's account is not known yet: connect it once", 'bad');
     return;
@@ -3263,11 +3291,12 @@ function deleteTemplateFlow(t) {
     'The template and its ' + t.rules + ' saved rule' + (t.rules === 1 ? '' : 's')
       + ' are removed for every account and profile. Rules an account already took from it stay.',
     'Delete template', true,
-    function () { gact(api().guard_delete_template(t.name)); }
+    function () { gx().act(api().guard_delete_template(t.name)); }
   );
 }
 
 function saveTemplateFlow() {
+  var cx = gx();
   var body = document.createElement('div');
   var field = document.createElement('div');
   field.className = 'field';
@@ -3288,20 +3317,20 @@ function saveTemplateFlow() {
     onConfirm: function () {
       var name = input.value.trim();
       var have = null;
-      (G.live ? G.live.templates : []).forEach(function (t) {
+      (cx.live ? cx.live.templates : []).forEach(function (t) {
         if (t.name === name) have = t;
       });
       if (!have) {
-        gact(api().guard_save_template(G.tid, name));
+        cx.act(api().guard_save_template(cx.tid, name));
         return;
       }
       // The name is taken: replacing is allowed, but asked about, like replacing rules is.
       confirmModal(
         'Replace template ' + name + '?',
         'Its saved ' + have.rules + ' rule' + (have.rules === 1 ? '' : 's') + ' are replaced by '
-          + "this account's " + G.live.rules.length + ' as they stand.',
+          + "this account's " + cx.live.rules.length + ' as they stand.',
         'Replace template', true,
-        function () { gact(api().guard_save_template(G.tid, name)); }
+        function () { cx.act(api().guard_save_template(cx.tid, name)); }
       );
     }
   });
@@ -3309,7 +3338,7 @@ function saveTemplateFlow() {
 }
 
 function copyFromFlow() {
-  var live = G.live;
+  var live = gx().live;
   if (!live || !live.hasAccount) {
     toast("this terminal's account is not known yet: connect it once", 'bad');
     return;
@@ -3328,9 +3357,10 @@ function copyFromFlow() {
 }
 
 function replaceRulesFlow(source, said, count) {
-  var have = G.live ? G.live.rules.length : 0;
+  var cx = gx();
+  var have = cx.live ? cx.live.rules.length : 0;
   if (!have) {
-    gact(api().guard_apply_rules(G.tid, source));
+    cx.act(api().guard_apply_rules(cx.tid, source));
     return;
   }
   confirmModal(
@@ -3338,33 +3368,36 @@ function replaceRulesFlow(source, said, count) {
     "This account's rules are replaced by the " + count + ' from ' + said
     + '. Its initial balance is kept.',
     'Replace them', true,
-    function () { gact(api().guard_apply_rules(G.tid, source)); }
+    function () { cx.act(api().guard_apply_rules(cx.tid, source)); }
   );
 }
 
 function clearLatchFlow(r) {
+  var cx = gx();
   confirmModal(
     "Clear " + r.title + "'s breach?",
     'The slave may take new trades again as soon as the rule is back under the point it '
     + 'acts at. Clear it only if the firm has reset this account, or the breach was a mistake.',
     'Clear it', true,
-    function () { gact(api().guard_clear_latch(G.tid, r.id)); }
+    function () { cx.act(api().guard_clear_latch(cx.tid, r.id)); }
   );
 }
 
 function removeRuleFlow(r) {
+  var cx = gx();
   confirmModal(
     'Remove ' + r.title + '?',
     'The rule and how it is set are forgotten.',
     'Remove it', true,
-    function () { gact(api().guard_remove_rule(G.tid, r.id)); }
+    function () { cx.act(api().guard_remove_rule(cx.tid, r.id)); }
   );
 }
 
 // The rule form, built from the parameters the rule declares -- a new rule needs nothing
 // here. The engine checks values and words the sentence; the form only asks.
 function openRuleForm(type, ruleId, preset) {
-  api().guard_form(G.tid, type, ruleId).then(function (f) {
+  var cx = gx();
+  api().guard_form(cx.tid, type, ruleId).then(function (f) {
     if (!f.ok) { toast(f.message, 'bad'); return; }
     var body = document.createElement('div');
     body.className = 'gform';
@@ -3385,7 +3418,7 @@ function openRuleForm(type, ruleId, preset) {
         // Remember the form as it stands, so the catalog card can offer the way back and
         // the reopened form holds what was already typed.
         var held = {
-          tid: G.tid, type: type, ruleId: ruleId, title: f.title,
+          tid: cx.tid, type: type, ruleId: ruleId, title: f.title,
           values: collect(), enabled: tick.checked
         };
         closeModal();
@@ -3474,7 +3507,7 @@ function openRuleForm(type, ruleId, preset) {
       showParts();
       clearTimeout(checkTimer);
       checkTimer = setTimeout(function () {
-        api().guard_check(G.tid, type, collect()).then(function (r) {
+        api().guard_check(cx.tid, type, collect()).then(function (r) {
           f.fields.forEach(function (field) {
             var wrap = body.querySelector('.gform-field[data-name="' + field.name + '"]');
             wrap.querySelector('.gform-err').textContent = r.errors[field.name] || '';
@@ -3490,7 +3523,7 @@ function openRuleForm(type, ruleId, preset) {
       body: body,
       confirm: 'Save',
       onConfirm: function () {
-        gact(api().guard_save_rule(G.tid, type, ruleId, collect(), tick.checked));
+        cx.act(api().guard_save_rule(cx.tid, type, ruleId, collect(), tick.checked));
       }
     });
     showParts();
@@ -3541,36 +3574,22 @@ function makeChoiceDropdown(field, onChange) {
 }
 
 // --- the prop accounts page ------------------------------------------------------------
-// Named containers with an ordered chain of stage logins; the current stage reads the
-// chain's guard rules. What links and what resolves is the engine's (prop_accounts.json
-// + guards.json, both shared stores); this page asks and draws.
+// A read-only roll-up by company of the accounts declared prop on their own Account
+// tabs. No flows live here: every row links through to where the facts are set.
 var PA = { live: null, drawn: '' };
+
+function phaseWord(p) {
+  // The one spelling of the evaluation ladder: 1-3 are phases, 4 is funded.
+  return p >= 4 ? 'funded' : 'phase ' + p;
+}
+
+function phaseChoices() {
+  return [['1', 'Phase 1'], ['2', 'Phase 2'], ['3', 'Phase 3'], ['4', 'Funded']];
+}
 
 var pollProp = statePoll('prop', 1000, function () {
   return api().prop_state();
 }, PA, function () { renderProp(); });
-
-function pact(promise) {
-  pageAct(promise, PA, pollProp);
-}
-
-function pactMessages(promise) {
-  // Linking says several things (inherited rules, balance, copied settings), each its own
-  // toast, the settings save's way.
-  promise.then(function (r) {
-    if (r.messages) {
-      r.messages.forEach(function (m) {
-        toast(m.text, m.tone, m.tone === 'warn' || m.tone === 'bad' ? 9000 : 4500);
-      });
-    } else if (r.message) {
-      toast(r.message, r.ok ? 'ok' : 'bad');
-    }
-    PA.drawn = '';
-    pollProp();
-  }, function () {
-    toast('The engine did not answer; try again.', 'bad');
-  });
-}
 
 function renderProp() {
   var live = PA.live;
@@ -3578,31 +3597,201 @@ function renderProp() {
   var key = JSON.stringify(live);
   if (key === PA.drawn) return;
   PA.drawn = key;
-  $('prop-count').textContent = live.containers.length
-    ? live.containers.length + ' prop account' + (live.containers.length === 1 ? '' : 's')
+  $('prop-count').textContent = live.count
+    ? live.count + ' prop account' + (live.count === 1 ? '' : 's') + ' · '
+      + live.companies.length + (live.companies.length === 1 ? ' company' : ' companies')
     : '';
   var list = $('prop-list');
   list.textContent = '';
-  live.containers.forEach(function (c) { list.appendChild(propCard(c)); });
-  $('prop-empty').hidden = !!live.containers.length;
-  $('prop-note').hidden = !live.containers.length;
+  live.companies.forEach(function (g) { list.appendChild(companyCard(g)); });
+  $('prop-empty').hidden = !!live.count;
+  $('prop-note').hidden = !live.count;
 }
 
-function propCard(c) {
+function companyCard(g) {
   var card = document.createElement('div');
   card.className = 'prop-card';
-
   var head = document.createElement('div');
   head.className = 'prop-head';
   var name = document.createElement('span');
   name.className = 'prop-name';
-  name.textContent = c.name;
+  name.textContent = g.company || 'no company entered';
   head.appendChild(name);
   var sub = document.createElement('span');
   sub.className = 'muted small';
-  var bits = [c.rules + ' rule' + (c.rules === 1 ? '' : 's')];
-  if (c.initialBalance) bits.push('initial balance ' + money(c.initialBalance));
-  if (!c.enabled && c.rules) bits.push('ALL OFF');
+  var bits = [g.rows.length + ' account' + (g.rows.length === 1 ? '' : 's')];
+  if (g.atRisk) bits.push(money(g.atRisk) + ' at risk');
+  var order = Object.keys(g.phases).sort().reverse();
+  bits.push(order.map(function (p) {
+    return g.phases[p] + ' ' + phaseWord(parseInt(p, 10));
+  }).join(', '));
+  sub.textContent = bits.join(' · ');
+  head.appendChild(sub);
+  card.appendChild(head);
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  g.rows.forEach(function (r) { rows.appendChild(propRow(r)); });
+  card.appendChild(rows);
+  return card;
+}
+
+function propRow(r) {
+  var row = document.createElement('div');
+  row.className = 'prop-stage';
+  var tag = document.createElement('span');
+  tag.className = 'prop-stage-tag ' + (r.phase >= 4 ? 'green' : '');
+  tag.textContent = phaseWord(r.phase).toUpperCase();
+  row.appendChild(tag);
+  if (r.tid) {
+    // The row's one action: through to the account's own page, where everything
+    // shown here is set.
+    var link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'prop-row-link';
+    link.textContent = r.name;
+    if (r.name !== r.key) link.dataset.tip = r.key;
+    link.addEventListener('click', function () { openTerminalDetail(r.tid, 'account'); });
+    row.appendChild(link);
+  } else {
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = r.name;
+    if (r.name !== r.key) who.dataset.tip = r.key;
+    row.appendChild(who);
+  }
+  if (r.feePaid) {
+    var fee = document.createElement('span');
+    fee.className = 'muted small';
+    fee.textContent = money(r.feePaid) + ' fee';
+    row.appendChild(fee);
+  }
+  if (r.bin) {
+    row.appendChild(pill('BIN ‘' + r.bin.toUpperCase() + '’', r.binLive ? 'green' : 'muted'));
+  } else if (r.pool) {
+    var flagged = document.createElement('span');
+    flagged.className = 'muted small';
+    flagged.textContent = 'flagged for the rotation';
+    row.appendChild(flagged);
+  }
+  if (r.idleDays !== null && r.idleDays !== undefined) {
+    if (r.idleTier) {
+      row.appendChild(pill('IDLE ' + r.idleDays + 'D', r.idleTier));
+    } else {
+      var ago = document.createElement('span');
+      ago.className = 'muted small';
+      ago.textContent = r.idleDays === 0 ? 'traded today' : 'last fill ' + r.idleDays + 'd ago';
+      row.appendChild(ago);
+    }
+  }
+  if (r.lineage.length) {
+    var trail = document.createElement('span');
+    trail.className = 'muted small';
+    trail.textContent = r.lineage.map(function (p) {
+      return '← ' + p.login + (p.phase ? ', ' + phaseWord(p.phase) : '') + ', closed';
+    }).join(' ');
+    row.appendChild(trail);
+  }
+  return row;
+}
+
+// --- the rotation page -----------------------------------------------------------------------
+// Slave accounts in bins, one bin live at a time. The store is machine-wide (shared.db);
+// the engine gates resting bins' slaves itself, so this page only arranges and activates.
+var BN = { live: null, drawn: '' };
+
+var pollBins = statePoll('bins', 1000, function () {
+  return api().bins_state();
+}, BN, function () { renderBins(); });
+
+function bact(promise) {
+  pageAct(promise, BN, pollBins);
+}
+
+function renderBins() {
+  var live = BN.live;
+  if (!live) return;
+  var key = JSON.stringify(live);
+  if (key === BN.drawn) return;
+  BN.drawn = key;
+  var rot = live.rotation;
+  var status = $('bins-status');
+  if (rot.waking) {
+    status.className = 'small yellow';
+    status.textContent = rot.wakingName + ' is waking — its terminals are starting, and it '
+      + 'goes live when they connect; the whole wheel rests until then';
+  } else if (rot.active && rot.retired) {
+    status.className = 'small red';
+    status.textContent = rot.activeName + ' STOPPED'
+      + (rot.retiredPl !== null && rot.retiredPl !== undefined
+        ? ' at ' + (rot.retiredPl * 100).toFixed(1) + '%' : '')
+      + ' — the wheel rests; the next activation is '
+      + (rot.eligibleInH > 0 ? 'eligible in ~' + Math.ceil(rot.eligibleInH) + ' h' : 'eligible now');
+  } else if (rot.active) {
+    status.className = 'small' + (rot.due ? ' yellow' : ' muted');
+    status.textContent = rot.activeName + ' is live — day ' + rot.day + ' of ' + rot.periodDays
+      + (rot.due ? ' · the period is up: hand over at a flat moment' : '');
+    if ((live.order || []).length) {
+      var nxt = live.order[0];
+      status.textContent += ' · next up: ' + nxt.name
+        + (nxt.idle !== null && nxt.idle !== undefined && nxt.idle >= 0
+          ? ' (most idle ' + nxt.idle + 'd)' : '');
+    }
+  } else {
+    status.className = 'small muted';
+    status.textContent = live.bins.length
+      ? 'rotation off — every slave trades by its own settings; activate a bin to start the wheel'
+      : '';
+  }
+  $('bins-period').textContent = 'Period: ' + rot.periodDays + ' days';
+  $('bins-breakers').textContent = rot.stopPct > 0
+    ? 'Stop: −' + rot.stopPct + '% · ' + rot.cooldownDays + 'd'
+    : 'Stop: off';
+  $('bins-stop').hidden = !rot.active;
+  var warn = $('bins-warnings');
+  warn.textContent = '';
+  (live.warnings || []).forEach(function (w) {
+    var line = document.createElement('div');
+    line.className = 'yellow';
+    line.textContent = '⚠ ' + w;
+    warn.appendChild(line);
+  });
+  warn.hidden = !(live.warnings || []).length;
+  renderBinsProposal(live);
+  renderBinsJoins(live);
+  var list = $('bins-list');
+  list.textContent = '';
+  live.bins.forEach(function (b) { list.appendChild(binCard(b, rot)); });
+  $('bins-setup').hidden = !!live.bins.length;
+  $('bins-empty').hidden = !!live.bins.length;
+  $('bins-note').hidden = !live.bins.length;
+}
+
+function binCard(b, rot) {
+  var card = document.createElement('div');
+  card.className = 'prop-card' + (b.active ? ' bin-live' : '');
+
+  var asleepN = b.members.filter(function (m) { return m.dormant; }).length;
+  var head = document.createElement('div');
+  head.className = 'prop-head';
+  var name = document.createElement('span');
+  name.className = 'prop-name';
+  name.textContent = b.name;
+  head.appendChild(name);
+  if (rot.waking === b.id) head.appendChild(pill('WAKING', 'yellow'));
+  else if (b.active && rot.retired) head.appendChild(pill('STOPPED', 'red'));
+  else if (b.active) head.appendChild(pill('LIVE', 'green'));
+  else if (rot.active && asleepN && asleepN === b.members.length) {
+    head.appendChild(pill('ASLEEP', 'muted'));
+  } else if (rot.active && b.held) head.appendChild(pill('HELD AWAKE', 'blue'));
+  else if (rot.active) head.appendChild(pill('RESTING', 'muted'));
+  if (b.posture === 'conservative') head.appendChild(pill('CONSERVATIVE', 'blue'));
+  var sub = document.createElement('span');
+  sub.className = 'muted small';
+  var bits = [b.members.length + ' account' + (b.members.length === 1 ? '' : 's')];
+  if (b.maxIdle !== null && b.maxIdle !== undefined) bits.push('most idle ' + b.maxIdle + 'd');
+  if (b.periodPl !== null && b.periodPl !== undefined) {
+    bits.push('period ' + (b.periodPl >= 0 ? '+' : '') + (b.periodPl * 100).toFixed(1) + '%');
+  }
   sub.textContent = bits.join(' · ');
   head.appendChild(sub);
   var space = document.createElement('span');
@@ -3610,88 +3799,263 @@ function propCard(c) {
   head.appendChild(space);
 
   function btn(label, cls, fn) {
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.className = cls;
-    b.textContent = label;
-    b.addEventListener('click', fn);
-    head.appendChild(b);
+    var el = document.createElement('button');
+    el.type = 'button';
+    el.className = cls;
+    el.textContent = label;
+    el.addEventListener('click', fn);
+    head.appendChild(el);
   }
-  btn('Link account…', 'primary-btn', function () { propLinkFlow(c); });
-  btn('Rename', 'plain-btn', function () { propRenameFlow(c); });
-  btn('Delete', 'danger-btn', function () { propDeleteFlow(c); });
+  // A stopped live bin can be resumed: a deliberate re-activation with fresh anchors.
+  if (!b.active) btn('Activate', 'primary-btn', function () { binsActivateFlow(b); });
+  else if (rot.retired) btn('Resume', 'primary-btn', function () { binsActivateFlow(b); });
+  // Waking by hand: the bin's closed terminals start now and stay up until the next
+  // handover — for checking logins mid-rest without touching the rotation.
+  if (!b.active && !b.held && rot.waking !== b.id && asleepN) {
+    btn('Wake', 'plain-btn', function () { bact(api().bins_wake(b.id)); });
+  }
+  btn('Add account…', 'plain-btn', function () { binsAssignFlow(b); });
+  btn(b.posture === 'conservative' ? 'Mark normal' : 'Mark conservative', 'plain-btn', function () {
+    bact(api().bins_posture(b.id, b.posture === 'conservative' ? 'normal' : 'conservative'));
+  });
+  btn('Rename', 'plain-btn', function () { binsRenameFlow(b); });
+  btn('Delete', 'danger-btn', function () { binsDeleteFlow(b); });
   card.appendChild(head);
 
-  var chain = document.createElement('div');
-  chain.className = 'prop-chain';
-  if (!c.stages.length) {
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  if (!b.members.length) {
     var none = document.createElement('div');
     none.className = 'muted small prop-stage';
-    none.textContent = 'no stages yet — link the challenge’s current login';
-    chain.appendChild(none);
+    none.textContent = 'empty — add the accounts this bin trades as one unit';
+    rows.appendChild(none);
   }
-  c.stages.forEach(function (s) {
+  b.members.forEach(function (m) {
     var row = document.createElement('div');
-    row.className = 'prop-stage' + (s.current ? ' current' : '');
-    var tag = document.createElement('span');
-    tag.className = 'prop-stage-tag ' + (s.current ? 'green' : 'muted');
-    tag.textContent = 'stage ' + s.stage + ' · ' + (s.current ? 'current' : 'closed');
-    row.appendChild(tag);
+    row.className = 'prop-stage' + (b.active ? ' current' : '');
     var who = document.createElement('span');
     who.className = 'prop-stage-name';
-    who.textContent = s.name;
-    if (s.name !== s.key) who.dataset.tip = s.key;
+    who.textContent = m.name;
+    if (m.name !== m.key) who.dataset.tip = m.key;
     row.appendChild(who);
     var where = document.createElement('span');
     where.className = 'muted small';
-    if (s.connected && s.tid) {
-      var link = document.createElement('button');
-      link.type = 'button';
-      link.className = 'linklike';
-      link.textContent = 'on ' + s.connected + ' — its rules';
-      link.addEventListener('click', function () {
-        G.tid = s.tid;
-        G.from = null;
-        G.drawn = '';
-        showPage('guards');
-      });
-      where.appendChild(link);
-    } else if (s.connected) {
-      where.textContent = 'on ' + s.connected;
-    } else {
-      where.textContent = 'not connected';
-    }
+    where.textContent = m.dormant
+      ? 'asleep — terminal closed'
+      : (m.connected ? 'on ' + m.connected : 'not connected');
     row.appendChild(where);
+    var book = document.createElement('span');
+    book.className = 'muted small mono';
+    if (m.dormant) {
+      // Dormant implies seen flat; the equity is the last connection's reading.
+      book.textContent = 'flat'
+        + (m.lastEquity === null || m.lastEquity === undefined
+          ? ''
+          : ' · ~' + money(m.lastEquity) + ' (' + agoWord(m.lastSeen) + ')');
+    } else {
+      book.textContent = (m.open === null || m.open === undefined ? '? open' : m.open + ' open')
+        + (m.equity === null || m.equity === undefined ? '' : ' · ' + money(m.equity));
+    }
+    row.appendChild(book);
+    if (m.idleTier) {
+      row.appendChild(pill('IDLE ' + m.idleDays + 'D', m.idleTier));
+    } else if (m.idleDays !== null && m.idleDays !== undefined) {
+      var ago = document.createElement('span');
+      ago.className = 'muted small';
+      ago.textContent = m.idleDays === 0 ? 'traded today' : 'last fill ' + m.idleDays + 'd ago';
+      row.appendChild(ago);
+    }
     var gap = document.createElement('span');
     gap.className = 'toolbar-space';
     row.appendChild(gap);
-    var un = document.createElement('button');
-    un.type = 'button';
-    un.className = 'linklike muted';
-    un.textContent = 'Unlink';
-    un.addEventListener('click', function () { propUnlinkFlow(c, s); });
-    row.appendChild(un);
-    chain.appendChild(row);
+    var out = document.createElement('button');
+    out.type = 'button';
+    out.className = 'linklike muted';
+    out.textContent = 'Unbin';
+    out.addEventListener('click', function () {
+      bact(api().bins_assign(m.key, null));
+    });
+    row.appendChild(out);
+    rows.appendChild(row);
   });
-  card.appendChild(chain);
+  card.appendChild(rows);
   return card;
 }
 
-function propNameModal(title, start, go, fn) {
+function agoWord(ts) {
+  var s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return 'just now';
+  if (s < 5400) return Math.round(s / 60) + ' min ago';
+  if (s < 129600) return Math.round(s / 3600) + ' h ago';
+  return Math.round(s / 86400) + ' d ago';
+}
+
+function renderBinsJoins(live) {
+  // Flagged accounts the binner has placed: each lands in its bin at its next flat
+  // moment, once the short veto window passes. Dismiss is the veto — it unticks the
+  // account's "joins the rotation" flag, so nothing re-proposes until it is ticked
+  // again on the account's own page.
+  var box = $('bins-joins');
+  var joins = live.joins || [];
+  if (!joins.length) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  box.textContent = '';
+  var head = document.createElement('div');
+  head.className = 'prop-head';
+  var name = document.createElement('span');
+  name.className = 'prop-name';
+  name.textContent = 'Joining';
+  head.appendChild(name);
+  var sub = document.createElement('span');
+  sub.className = 'muted small';
+  sub.textContent = joins.length + ' flagged account' + (joins.length === 1 ? '' : 's')
+    + ' — each lands at its own flat moment; Dismiss unticks its flag';
+  head.appendChild(sub);
+  box.appendChild(head);
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  joins.forEach(function (j) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage';
+    var tag = document.createElement('span');
+    tag.className = 'prop-stage-tag ' + (j.bin ? 'green' : 'yellow');
+    tag.textContent = j.bin ? '→ join' : '… waiting';
+    row.appendChild(tag);
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = j.name;
+    if (j.name !== j.key) who.dataset.tip = j.key;
+    row.appendChild(who);
+    var said = document.createElement('span');
+    said.className = 'muted small';
+    said.textContent = j.bin
+      ? '→ ' + j.bin + ' at its next flat moment'
+      : (j.note || 'no feasible bin yet');
+    row.appendChild(said);
+    var space = document.createElement('span');
+    space.className = 'toolbar-space';
+    row.appendChild(space);
+    var dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'plain-btn';
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', function () {
+      bact(api().bins_dismiss_join(j.key));
+    });
+    row.appendChild(dismiss);
+    rows.appendChild(row);
+  });
+  box.appendChild(rows);
+}
+
+function renderBinsProposal(live) {
+  var box = $('bins-proposal');
+  var p = live.proposal;
+  if (!p || (!p.moves.length && !p.notes.length)) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  box.textContent = '';
+  var head = document.createElement('div');
+  head.className = 'prop-head';
+  var name = document.createElement('span');
+  name.className = 'prop-name';
+  name.textContent = 'Proposal';
+  head.appendChild(name);
+  var sub = document.createElement('span');
+  sub.className = 'muted small';
+  var bits = [p.moves.length + ' move' + (p.moves.length === 1 ? '' : 's')];
+  if (p.computedAt) bits.push(agoWord(p.computedAt));
+  if (p.touchesLive) bits.push('touches the live bin — applies at a flat moment');
+  sub.textContent = bits.join(' · ');
+  head.appendChild(sub);
+  var space = document.createElement('span');
+  space.className = 'toolbar-space';
+  head.appendChild(space);
+  if (p.moves.length) {
+    var apply = document.createElement('button');
+    apply.type = 'button';
+    apply.className = 'primary-btn';
+    apply.textContent = 'Apply moves';
+    apply.addEventListener('click', function () {
+      confirmModal(
+        'Apply the proposal?',
+        p.moves.length + ' account move(s) between bins.'
+        + (p.touchesLive
+          ? ' It touches the live bin, so it only lands while that bin’s book is flat'
+            + ' — the engine checks and says so otherwise.'
+          : ' No move touches the live bin, so nothing changes what trades right now.')
+        + ' A move the fleet has outrun is skipped and said.',
+        'Apply it', false,
+        function () { bact(api().bins_apply()); }
+      );
+    });
+    head.appendChild(apply);
+  }
+  var dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'plain-btn';
+  dismiss.textContent = 'Dismiss';
+  dismiss.addEventListener('click', function () { bact(api().bins_dismiss()); });
+  head.appendChild(dismiss);
+  box.appendChild(head);
+  var rows = document.createElement('div');
+  rows.className = 'prop-chain';
+  p.moves.forEach(function (m) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage';
+    var tag = document.createElement('span');
+    tag.className = 'prop-stage-tag yellow';
+    tag.textContent = '⇄ move';
+    row.appendChild(tag);
+    var who = document.createElement('span');
+    who.className = 'prop-stage-name';
+    who.textContent = m.name;
+    if (m.name !== m.key) who.dataset.tip = m.key;
+    row.appendChild(who);
+    var said = document.createElement('span');
+    said.className = 'muted small';
+    said.textContent = m.from + ' → ' + m.to + (m.why ? ' — ' + m.why : '');
+    row.appendChild(said);
+    rows.appendChild(row);
+  });
+  p.notes.forEach(function (n) {
+    var row = document.createElement('div');
+    row.className = 'prop-stage';
+    var tag = document.createElement('span');
+    tag.className = 'prop-stage-tag muted';
+    tag.textContent = 'note';
+    row.appendChild(tag);
+    var said = document.createElement('span');
+    said.className = 'muted small';
+    said.textContent = n;
+    row.appendChild(said);
+    rows.appendChild(row);
+  });
+  box.appendChild(rows);
+}
+
+function binsNameModal(title, start, go, fn) {
   var body = document.createElement('div');
   var note = document.createElement('p');
   note.className = 'muted';
-  note.textContent = 'Name the prop account the way you say it: the firm and the size, '
-    + 'say. Up to 32 characters, and no two alike.';
+  note.textContent = 'Name the bin the way you say it — the cohort, not the week. '
+    + 'Up to 32 characters, and no two alike.';
   body.appendChild(note);
   var field = document.createElement('div');
   field.className = 'field';
   var label = document.createElement('label');
   label.className = 'flabel';
-  label.setAttribute('for', 'pp-name');
+  label.setAttribute('for', 'bn-name');
   label.textContent = 'Name';
   var input = document.createElement('input');
-  input.id = 'pp-name';
+  input.id = 'bn-name';
   input.autocomplete = 'off';
   input.maxLength = 32;
   input.value = start || '';
@@ -3708,114 +4072,291 @@ function propNameModal(title, start, go, fn) {
   input.select();
 }
 
-function propNewFlow() {
-  propNameModal('New prop account', '', 'Create it', function (name) {
-    pact(api().prop_create(name));
+function binsNewFlow() {
+  binsNameModal('New bin', '', 'Create it', function (name) {
+    bact(api().bins_create(name));
   });
 }
 
-function propRenameFlow(c) {
-  propNameModal('Rename ' + c.name, c.name, 'Save the name', function (name) {
-    pact(api().prop_rename(c.id, name));
+function binsRenameFlow(b) {
+  binsNameModal('Rename ' + b.name, b.name, 'Save the name', function (name) {
+    bact(api().bins_rename(b.id, name));
   });
 }
 
-function propDeleteFlow(c) {
+function binsDeleteFlow(b) {
   confirmModal(
-    'Delete ' + c.name + '?',
-    'The chain is forgotten and every account in it falls back to rules of its own — '
-    + 'usually none. The accounts themselves are untouched; nothing is closed or logged out.',
+    'Delete ' + b.name + '?',
+    'Its accounts become unbinned and trade by their own settings again. '
+    + 'Nothing is closed or logged out.',
     'Delete it', true,
-    function () { pact(api().prop_delete(c.id)); }
+    function () { bact(api().bins_delete(b.id)); }
   );
 }
 
-function propUnlinkFlow(c, s) {
-  confirmModal(
-    'Unlink ' + s.name + '?',
-    'It leaves ' + c.name + '’s chain and stops reading its rules. Rules it kept '
-    + 'under its own name from before linking come back; otherwise it is unguarded.',
-    'Unlink it', true,
-    function () { pact(api().prop_unlink(c.id, s.key)); }
-  );
-}
-
-function propLinkFlow(c) {
-  var live = PA.live;
+function binsAssignFlow(b) {
+  // Clicks mark any number of accounts, the one button adds them all; the search box
+  // narrows without dropping marks made before the search.
+  var live = BN.live;
   if (!live) return;
-  if (!live.linkable.length) {
-    toast('No account to link: every account the copier knows is already in a chain.', 'bad');
+  if (!live.binnable.length) {
+    toast('No account to add: every slave account the copier knows is already binned.', 'bad');
     return;
   }
-  var options = live.linkable.map(function (a) {
-    return {
-      label: a.name,
-      sub: a.name === a.key ? '' : a.key,
-      fn: function () { propLinkForm(c, a); }
-    };
+  var picked = {};
+  var body = document.createElement('div');
+  var input = document.createElement('input');
+  input.className = 'pick-search';
+  input.placeholder = 'search name, account id, server…';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  body.appendChild(input);
+  var list = document.createElement('div');
+  list.className = 'pick-list';
+  body.appendChild(list);
+  var ok = $('modal-confirm');
+  function say() {
+    var n = Object.keys(picked).length;
+    ok.disabled = !n;
+    ok.textContent = n > 1 ? 'Add ' + n + ' accounts' : 'Add the account';
+  }
+  function build() {
+    list.textContent = '';
+    var terms = input.value.toLowerCase().split(/\s+/).filter(function (t) { return t; });
+    live.binnable.forEach(function (a) {
+      var hay = (a.name + ' ' + a.key).toLowerCase();
+      if (!terms.every(function (t) { return hay.indexOf(t) >= 0; })) return;
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+      row.appendChild(cardLine('pick-label', a.name));
+      if (a.name !== a.key) row.appendChild(cardLine('pick-sub muted', a.key));
+      row.addEventListener('click', function () {
+        if (picked[a.key]) delete picked[a.key]; else picked[a.key] = true;
+        row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+        say();
+      });
+      list.appendChild(row);
+    });
+    if (!list.childNodes.length) {
+      list.appendChild(cardLine('muted gp-none', 'nothing matches that search'));
+    }
+  }
+  build();
+  input.addEventListener('input', build);
+  input.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      var first = list.querySelector('.pick-item');
+      if (first) first.click();
+    }
   });
-  pickModal('Link which account into ' + c.name + '?', options, 'search name, account id, server…');
+  showModal({
+    title: 'Add which accounts to ' + b.name + '?',
+    body: body,
+    confirm: 'Add the account',
+    onConfirm: function () { bact(api().bins_assign_many(Object.keys(picked), b.id)); }
+  });
+  say();
+  input.focus();
 }
 
-function propLinkForm(c, a) {
-  api().prop_link_form(c.id, a.key).then(function (f) {
-    if (!f.ok) { toast(f.message, 'bad'); return; }
-    var body = document.createElement('div');
-    var said = document.createElement('p');
-    said.className = 'muted';
-    if (f.adopts) {
-      said.textContent = a.name + ' becomes the first stage, and its own '
-        + f.adopts + ' rule(s) and initial balance become the chain’s.';
-    } else if (f.inherits) {
-      said.textContent = a.name + ' becomes the current stage and reads the chain’s '
-        + f.inherits + ' rule(s) from now on.'
-        + (f.dormant ? ' Its own ' + f.dormant + ' rule(s) lie dormant while linked.' : '');
-    } else {
-      said.textContent = a.name + ' becomes the current stage. The chain has no rules '
-        + 'yet; set them on the Guards page and every stage after this reads them too.';
-    }
-    body.appendChild(said);
-    var field = document.createElement('div');
-    field.className = 'field';
-    var label = document.createElement('label');
-    label.className = 'flabel';
-    label.setAttribute('for', 'pp-initial');
-    label.textContent = 'Initial balance, the account size (a funded stage may differ)';
-    var input = document.createElement('input');
-    input.id = 'pp-initial';
-    input.inputMode = 'decimal';
-    input.autocomplete = 'off';
-    input.value = f.initialBalance === null || f.initialBalance === undefined
-      ? '' : String(f.initialBalance);
-    field.appendChild(label);
-    field.appendChild(input);
-    body.appendChild(field);
-    var copyTick = null;
-    if (f.settingsOffer) {
-      var wrap = document.createElement('div');
-      wrap.className = 'tick-wrap';
-      copyTick = document.createElement('input');
-      copyTick.type = 'checkbox';
-      copyTick.id = 'pp-copy';
-      copyTick.checked = true;
-      var tl = document.createElement('label');
-      tl.className = 'flabel';
-      tl.setAttribute('for', 'pp-copy');
-      tl.textContent = 'Copy terminal settings from ' + f.settingsOffer.from + ' to '
-        + f.settingsOffer.to + ' (the broker’s own symbol fields stay put)';
-      wrap.appendChild(copyTick);
-      wrap.appendChild(tl);
-      body.appendChild(wrap);
-    }
-    showModal({
-      title: 'Link ' + a.name + ' into ' + c.name,
-      body: body,
-      confirm: 'Link as current stage',
-      onConfirm: function () {
-        pactMessages(api().prop_link(c.id, a.key, input.value, !!(copyTick && copyTick.checked)));
-      }
+function binsSetupFlow() {
+  // Bins from nothing: pick who joins the rotation, the binner lays them out (K from
+  // the count, a conservative bin for phase-2/funded, same-firm accounts apart,
+  // values balanced). Marks default to everyone — unticking is the opt-out — and
+  // nothing trades until a bin is activated.
+  var live = BN.live;
+  if (!live) return;
+  if (!live.binnable.length) {
+    toast('No account to bin: connect or log the slave accounts in first.', 'bad');
+    return;
+  }
+  var picked = {};
+  // Accounts flagged "joins the rotation" on their own page are the pre-pick; with no
+  // flags set anywhere, everyone starts ticked and unticking stays the opt-out.
+  var flagged = live.binnable.some(function (a) { return a.pool; });
+  live.binnable.forEach(function (a) { if (!flagged || a.pool) picked[a.key] = true; });
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'These accounts join the rotation; untick any that should keep '
+    + 'trading on every signal. Phase and challenge cost come from the account’s prop '
+    + 'designation — asked when linking, editable under Details… — and phase 2 and up '
+    + 'get the conservative bin. Fill those in first for accurate grouping. Nothing '
+    + 'trades until you activate a bin.'
+    + (flagged ? ' Accounts flagged “joins the rotation” on their page are pre-picked.' : '');
+  body.appendChild(note);
+  var list = document.createElement('div');
+  list.className = 'pick-list';
+  body.appendChild(list);
+  var ok = $('modal-confirm');
+  function say() {
+    var n = Object.keys(picked).length;
+    ok.disabled = !n;
+    ok.textContent = 'Create bins for ' + n + ' account' + (n === 1 ? '' : 's');
+  }
+  live.binnable.forEach(function (a) {
+    var row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+    row.appendChild(cardLine('pick-label', a.name));
+    var bits = [];
+    if (a.name !== a.key) bits.push(a.key);
+    if (a.stage) bits.push(phaseWord(a.stage));
+    else bits.push('not marked a prop');
+    bits.push(a.fee ? '$' + a.fee + ' fee' : 'no fee entered');
+    if (a.pool) bits.push('joins the rotation');
+    row.appendChild(cardLine('pick-sub muted', bits.join(' · ')));
+    row.addEventListener('click', function () {
+      if (picked[a.key]) delete picked[a.key]; else picked[a.key] = true;
+      row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+      say();
     });
-  }, function () { toast('The engine did not answer; try again.', 'bad'); });
+    list.appendChild(row);
+  });
+  showModal({
+    title: 'Set up the rotation’s bins?',
+    body: body,
+    confirm: 'Create the bins',
+    onConfirm: function () { bact(api().bins_setup(Object.keys(picked))); }
+  });
+  say();
+}
+
+function binsActivateFlow(b) {
+  var rot = BN.live ? BN.live.rotation : null;
+  var said;
+  if (rot && rot.active === b.id && rot.retired) {
+    said = b.name + ' stopped this period; resuming it takes fresh equity anchors and '
+      + 'its accounts trade again. Its book must be flat first.';
+  } else if (rot && rot.active) {
+    said = b.name + ' takes over from ' + rot.activeName + '. The handover needs '
+      + rot.activeName + '’s book flat — open copies and resting orders block it — '
+      + 'and from then on only ' + b.name + '’s accounts take new trades.';
+  } else {
+    said = 'This starts the rotation: ' + b.name + '’s accounts trade, and every other '
+      + 'binned account rests (no new trades; open copies stay managed). Accounts in '
+      + 'no bin are untouched.';
+  }
+  var asleepN = b.members.filter(function (m) { return m.dormant; }).length;
+  if (asleepN) {
+    said += ' ' + asleepN + ' of its terminal' + (asleepN === 1 ? ' is' : 's are')
+      + ' asleep: they start first, and the bin goes live when they connect (up to ~2 min), '
+      + 'the wheel resting meanwhile.';
+  }
+  confirmModal('Activate ' + b.name + '?', said, 'Activate it', false,
+    function () { binsActivateGo(b, false); });
+}
+
+function binsActivateGo(b, anyway) {
+  // The cooldown gate's handshake: after a stop, activating early comes back as a
+  // `confirm` question instead of a result, and only a second, eyes-open click passes.
+  api().bins_activate(b.id, !!anyway).then(function (r) {
+    if (r && r.confirm) {
+      confirmModal('Activate ' + b.name + ' early?', r.confirm, 'Activate anyway', true,
+        function () { binsActivateGo(b, true); });
+      return;
+    }
+    toast(r.message, r.ok ? 'ok' : 'bad');
+    BN.drawn = '';
+    pollBins();
+  }, function () { toast('the engine did not answer; try again', 'bad'); });
+}
+
+function binsBreakersFlow() {
+  var rot = BN.live ? BN.live.rotation : null;
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'The circuit breaker: when the live bin’s combined equity falls this far '
+    + 'below where it started the period, the bin stops — its copies are closed, the whole '
+    + 'wheel rests — and the next activation waits out the cooldown (going early asks an '
+    + 'explicit are-you-sure). 0 switches the stop off.';
+  body.appendChild(note);
+  function field(id, label, value) {
+    var wrap = document.createElement('div');
+    wrap.className = 'field';
+    var lab = document.createElement('label');
+    lab.className = 'flabel';
+    lab.setAttribute('for', id);
+    lab.textContent = label;
+    var input = document.createElement('input');
+    input.id = id;
+    input.autocomplete = 'off';
+    input.value = value;
+    wrap.appendChild(lab);
+    wrap.appendChild(input);
+    body.appendChild(wrap);
+    return input;
+  }
+  var stop = field('bn-stop', 'Period stop, % down (0 = off)',
+    rot ? String(rot.stopPct) : '3');
+  var rest = field('bn-cool', 'Cooldown, days', rot ? String(rot.cooldownDays) : '1');
+  var tickWrap = document.createElement('div');
+  tickWrap.className = 'tick-wrap';
+  var dorm = document.createElement('input');
+  dorm.type = 'checkbox';
+  dorm.id = 'bn-dorm';
+  dorm.checked = rot ? !!rot.dormancy : true;
+  var dormLabel = document.createElement('label');
+  dormLabel.className = 'flabel';
+  dormLabel.setAttribute('for', 'bn-dorm');
+  dormLabel.textContent = 'a resting bin’s terminals are closed (they start again at wake or activation)';
+  tickWrap.appendChild(dorm);
+  tickWrap.appendChild(dormLabel);
+  body.appendChild(tickWrap);
+  showModal({
+    title: 'Circuit breaker',
+    body: body,
+    confirm: 'Save the breaker',
+    onConfirm: function () {
+      bact(api().bins_set_breakers(stop.value, rest.value, dorm.checked));
+    }
+  });
+  stop.focus();
+  stop.select();
+}
+
+function binsPeriodFlow() {
+  var rot = BN.live ? BN.live.rotation : null;
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'How long one bin stays live. The page says when the period is up; '
+    + 'nothing hands over by itself. 3 to 30 days — with weekly bins, up to 4 bins keep '
+    + 'every account inside a ~21-day idle gap.';
+  body.appendChild(note);
+  var field = document.createElement('div');
+  field.className = 'field';
+  var label = document.createElement('label');
+  label.className = 'flabel';
+  label.setAttribute('for', 'bn-period');
+  label.textContent = 'Days';
+  var input = document.createElement('input');
+  input.id = 'bn-period';
+  input.autocomplete = 'off';
+  input.value = rot ? String(rot.periodDays) : '7';
+  field.appendChild(label);
+  field.appendChild(input);
+  body.appendChild(field);
+  showModal({
+    title: 'Rotation period',
+    body: body,
+    confirm: 'Save the period',
+    onConfirm: function () { bact(api().bins_period(input.value)); }
+  });
+  input.focus();
+  input.select();
+}
+
+function binsStopFlow() {
+  confirmModal(
+    'Stop the rotation?',
+    'No bin is live afterwards: nothing rests, every slave trades by its own settings, '
+    + 'and the inactivity clocks are on their own — watch the idle badges.',
+    'Stop it', true,
+    function () { bact(api().bins_stop()); }
+  );
 }
 
 // --- the news page -------------------------------------------------------------------------
@@ -4656,7 +5197,7 @@ function revertSettingsFlow() {
 // with each check), and refills from the engine only while the form holds no edits.
 var D = {
   tid: '',
-  tab: 'overview', // which tab is up: 'overview' (the TUI enter page) or 'settings'
+  tab: 'overview', // which tab is up: 'overview' (the TUI enter page), 'account' or 'settings'
   live: null,
   ov: null,        // last terminal_overview_state() answer
   ovDrawn: '',     // what the overview was last built from, so a quiet poll redraws nothing
@@ -4696,13 +5237,484 @@ function openTerminalDetail(tid, tab, focusTicket) {
 function tdShowTab(name, opening) {
   D.tab = name;
   $('td-tab-overview').setAttribute('aria-selected', String(name === 'overview'));
+  $('td-tab-account').setAttribute('aria-selected', String(name === 'account'));
   $('td-tab-settings').setAttribute('aria-selected', String(name === 'settings'));
   $('td-overview').hidden = name !== 'overview';
+  $('td-account').hidden = name !== 'account';
   $('td-settings').hidden = name !== 'settings';
   // The copy-settings-from dropdown belongs to the form; renderTdetail brings it back.
   if (name !== 'settings') $('td-copyfrom').hidden = true;
   D.ovDrawn = '';
+  AH.drawn = '';
   if (!opening) pollTdetail();
+}
+
+// --- the Account tab: everything the ACCOUNT itself carries, set from this one page ---
+// Name, prop designation, guard rules, rotation membership. The Guards, Prop and
+// Rotation pages stay the fleet-wide ledgers of the same facts; the guard flows they
+// share are routed here through gx().
+var AH = { live: null, drawn: '' };
+
+function aact(promise) {
+  pageAct(promise, AH, pollTdetail);
+}
+
+function aactMessages(promise) {
+  // A facts save says several things (marked, copied rules, copied settings), each
+  // its own toast — the settings save's way, aimed at this page's poll.
+  promise.then(function (r) {
+    if (r.messages) {
+      r.messages.forEach(function (m) {
+        toast(m.text, m.tone, m.tone === 'warn' || m.tone === 'bad' ? 9000 : 4500);
+      });
+    } else if (r.message) {
+      toast(r.message, r.ok ? 'ok' : 'bad');
+    }
+    AH.drawn = '';
+    pollTdetail();
+  }, function () {
+    toast('The engine did not answer; try again.', 'bad');
+  });
+}
+
+function hubBtn(label, fn, disabled) {
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'plain-btn';
+  b.textContent = label;
+  b.disabled = !!disabled;
+  b.addEventListener('click', fn);
+  return b;
+}
+
+function renderAccountHub() {
+  var live = AH.live;
+  if (!live) return;
+  var key = JSON.stringify(live);
+  if (key === AH.drawn) return;
+  AH.drawn = key;
+
+  var none = !live.key;
+  $('ah-none').hidden = !none;
+  $('ah-grid').hidden = none;
+  $('ah-guards-panel').hidden = none || !live.guards;
+  $('ah-owned').hidden = none || !live.ownedBy;
+  if (none) return;
+  var readOnly = !!live.ownedBy;
+  if (readOnly) {
+    $('ah-owned').textContent = 'owned by profile ‘' + live.ownedBy
+      + '’ — read-only here: everything below can be read, not changed';
+  }
+
+  $('ah-key').textContent = live.key;
+  var nameInput = $('ah-name');
+  if (document.activeElement !== nameInput) nameInput.value = live.accountName || '';
+  nameInput.placeholder = live.key;
+  nameInput.disabled = readOnly;
+  $('ah-name-save').disabled = readOnly;
+
+  renderHubFacts(live, readOnly);
+  renderHubRotation(live, readOnly);
+  if (live.guards) renderHubGuards(live.guards, readOnly);
+  else $('ah-g-initial').disabled = true;
+}
+
+// The merged card's pending edits: what the person picked but has not saved. Phase and
+// continues live here (buttons hold no typing); company and fee live in their inputs,
+// guarded by dirty flags so a poll redraw never refills over typing.
+var AHF = { key: null, phase: null, cont: undefined, contPicked: false,
+  companyDirty: false, feeDirty: false };
+
+function ahfReset(key) {
+  AHF.key = key;
+  AHF.phase = null;
+  AHF.cont = undefined;
+  AHF.contPicked = false;
+  AHF.companyDirty = false;
+  AHF.feeDirty = false;
+  var copyTick = $('ah-copy-settings');
+  if (copyTick) copyTick.checked = true;
+}
+
+function ahfCont(p) {
+  // The continues shown: the pick (an account), the clear (null), else what is saved.
+  if (AHF.cont !== undefined) return AHF.cont;
+  return p.continues;
+}
+
+function renderHubFacts(live, readOnly) {
+  var p = live.prop;
+  if (AHF.key !== live.key) ahfReset(live.key);
+  var tick = $('ah-isprop');
+  tick.checked = !!p.isProp;
+  tick.disabled = readOnly;
+  $('ah-facts-form').hidden = !p.isProp;
+  var kept = $('ah-kept');
+  kept.hidden = !(!p.isProp && p.kept);
+  if (!kept.hidden) {
+    var bits = [];
+    if (p.company) bits.push(p.company);
+    if (p.phase) bits.push(phaseWord(p.phase));
+    if (p.feePaid) bits.push(money(p.feePaid) + ' fee');
+    if (p.continues) bits.push('continues ' + p.continues.name);
+    $('ah-kept-said').textContent = 'Prop details kept — ' + bits.join(' · ')
+      + '. The binner ignores them while the switch is off.';
+    $('ah-forget').disabled = readOnly;
+  }
+  if (!p.isProp) return;
+  var company = $('ah-company');
+  if (!AHF.companyDirty && document.activeElement !== company) company.value = p.company || '';
+  company.disabled = readOnly;
+  var fee = $('ah-fee');
+  if (!AHF.feeDirty && document.activeElement !== fee) {
+    fee.value = p.feePaid === null || p.feePaid === undefined ? '' : String(p.feePaid);
+  }
+  fee.disabled = readOnly;
+  // The phase seg: four fixed choices flat, the armed one the choice — a pending pick
+  // beats the saved value until Save details lands it.
+  var chosen = AHF.phase !== null ? AHF.phase : String(p.phase || 1);
+  var seg = $('ah-phase');
+  seg.textContent = '';
+  var btns = [];
+  phaseChoices().forEach(function (c) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'row-btn' + (c[0] === chosen ? ' armed' : '');
+    b.textContent = c[1];
+    b.disabled = readOnly;
+    b.addEventListener('click', function () {
+      AHF.phase = c[0];
+      btns.forEach(function (x) { x.className = 'row-btn' + (x === b ? ' armed' : ''); });
+    });
+    btns.push(b);
+    seg.appendChild(b);
+  });
+  var cont = ahfCont(p);
+  $('ah-cont').textContent = cont
+    ? cont.name + (cont.phase ? ' · ' + phaseWord(cont.phase) : '')
+    : 'None — pick the login this carries on from…';
+  $('ah-cont').disabled = readOnly;
+  $('ah-cont-clear').hidden = !cont;
+  $('ah-cont-clear').disabled = readOnly;
+  var note = $('ah-cont-note');
+  if (AHF.contPicked && cont) {
+    note.textContent = 'Saving copies ' + cont.name + '’s guard rules and initial '
+      + 'balance here once; they diverge freely after.';
+    note.className = 'field-note blue';
+  } else {
+    note.textContent = 'The login this one carries on from — optional. Lineage shows '
+      + 'on the Prop page.';
+    note.className = 'field-note muted';
+  }
+  $('ah-copy-wrap').hidden = !(AHF.contPicked && cont);
+  $('ah-copy-settings').disabled = readOnly;
+  $('ah-facts-save').disabled = readOnly;
+}
+
+// --- the company suggestions ---------------------------------------------------------
+// Companies already entered anywhere on the machine, offered under the field as the
+// person types — the symbol search's dropdown, filtered client-side from the hub
+// state — so the same firm never ends up two spellings apart. Free text stays free.
+var CD = { sel: -1, items: [] };
+
+function companySuggest() {
+  var live = AH.live;
+  var input = $('ah-company');
+  if (!live || !live.prop || input.disabled) { companyDropHide(); return; }
+  var typed = input.value.trim().toLowerCase();
+  var names = (live.prop.companies || []).filter(function (c) {
+    var low = c.toLowerCase();
+    return low !== typed && (!typed || low.indexOf(typed) >= 0);
+  });
+  names.sort(function (a, b) {
+    // Prefix matches first, the symbol search's order.
+    var ap = a.toLowerCase().indexOf(typed) === 0 ? 0 : 1;
+    var bp = b.toLowerCase().indexOf(typed) === 0 ? 0 : 1;
+    return ap - bp || a.toLowerCase().localeCompare(b.toLowerCase());
+  });
+  CD.sel = -1;
+  CD.items = names;
+  var drop = $('ah-company-drop');
+  drop.textContent = '';
+  if (!names.length) { companyDropHide(); return; }
+  names.forEach(function (name) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'option');
+    b.textContent = name;
+    b.addEventListener('click', function () { companyPick(name); });
+    drop.appendChild(b);
+  });
+  drop.hidden = false;
+  $('ah-company').setAttribute('aria-expanded', 'true');
+}
+
+function companyDropHide() {
+  CD.sel = -1;
+  CD.items = [];
+  $('ah-company-drop').hidden = true;
+  $('ah-company').setAttribute('aria-expanded', 'false');
+}
+
+function companyPick(name) {
+  $('ah-company').value = name;
+  AHF.companyDirty = true;
+  companyDropHide();
+}
+
+function companyDropKey(ev) {
+  if ($('ah-company-drop').hidden) return;
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    var step = ev.key === 'ArrowDown' ? 1 : -1;
+    CD.sel = (CD.sel + step + CD.items.length) % CD.items.length;
+    var kids = $('ah-company-drop').children;
+    for (var i = 0; i < kids.length; i++) kids[i].classList.toggle('sel', i === CD.sel);
+    if (kids[CD.sel]) kids[CD.sel].scrollIntoView({ block: 'nearest' });
+  } else if (ev.key === 'Enter' && CD.sel >= 0) {
+    ev.preventDefault();
+    companyPick(CD.items[CD.sel]);
+  } else if (ev.key === 'Escape') {
+    companyDropHide();
+  }
+}
+
+function hubContPick() {
+  var live = AH.live;
+  if (!live || !live.key) return;
+  var options = live.prop.choices.map(function (a) {
+    return {
+      label: a.name,
+      sub: (a.key === a.name ? '' : a.key)
+        + (a.phase ? (a.key === a.name ? '' : ' · ') + phaseWord(a.phase) : ''),
+      fn: function () {
+        AHF.cont = a;
+        AHF.contPicked = true;
+        // Picking a predecessor presets the phase one past its own — only while the
+        // phase has not been touched; a person's pick is never overwritten.
+        if (AHF.phase === null && a.phase) AHF.phase = String(Math.min(4, a.phase + 1));
+        AH.drawn = '';
+        renderAccountHub();
+      }
+    };
+  });
+  if (!options.length) {
+    toast('No other account to pick: the copier only knows this one.', 'bad');
+    return;
+  }
+  pickModal('This account carries on from…', options, 'search name, account id, server…');
+}
+
+function hubFactsSave() {
+  var live = AH.live;
+  if (!live || !live.key) return;
+  var p = live.prop;
+  var cont = ahfCont(p);
+  var chosen = AHF.phase !== null ? AHF.phase : String(p.phase || 1);
+  var copyRules = !!(AHF.contPicked && cont);
+  aactMessages(api().prop_facts_save(live.key, true, $('ah-company').value,
+    $('ah-fee').value, chosen, cont ? cont.key : '', copyRules,
+    copyRules && $('ah-copy-settings').checked));
+  ahfReset(live.key);
+}
+
+function hubPropToggle() {
+  // The switch commits the designation on the spot, the stored details riding along
+  // untouched — off keeps them, exactly as the card then says.
+  var live = AH.live;
+  if (!live || !live.key) return;
+  var p = live.prop;
+  var on = $('ah-isprop').checked;
+  ahfReset(live.key);
+  aactMessages(api().prop_facts_save(live.key, on, p.company || '',
+    p.feePaid === null || p.feePaid === undefined ? '' : String(p.feePaid),
+    p.phase ? String(p.phase) : '', p.continues ? p.continues.key : '', false, false));
+}
+
+function hubForgetFlow() {
+  var live = AH.live;
+  if (!live || !live.key) return;
+  confirmModal('Forget the prop details?',
+    'Company, phase, fee and the carried-on-from link are cleared for '
+    + (live.accountName || live.key) + '. Guard rules are untouched — they are the '
+    + 'account’s own.',
+    'Forget them', true,
+    function () { aact(api().prop_forget(live.key)); });
+}
+
+function renderHubRotation(live, readOnly) {
+  var box = $('ah-rot');
+  box.textContent = '';
+  var r = live.rotation;
+  if (r.bin) {
+    var state = r.bin.live ? ' — the live bin'
+      : r.bin.resting ? ' — resting'
+      : r.rotationOn ? '' : ' — rotation not started';
+    box.appendChild(cardLine('', 'In bin ‘' + r.bin.name + '’' + state + '.'));
+    var go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'linklike';
+    go.textContent = 'Arranged on the Rotation page';
+    go.addEventListener('click', function () { showPage('bins'); });
+    box.appendChild(go);
+    return;
+  }
+  var j = r.joining;
+  if (j) {
+    if (j.bin) {
+      box.appendChild(cardLine('', 'Joining ‘' + j.bin + '’ at its next flat moment.'));
+      box.appendChild(cardLine('field-note muted',
+        'The join lands once its book is flat and a short grace has passed. '
+        + 'Dismiss keeps it out and unticks the flag.'));
+    } else {
+      box.appendChild(cardLine('', 'Flagged — waiting: '
+        + (j.note || 'no feasible bin yet') + '.'));
+      box.appendChild(cardLine('field-note muted',
+        'It joins by itself the moment a fitting bin exists. '
+        + 'Dismiss keeps it out and unticks the flag.'));
+    }
+    var jacts = document.createElement('div');
+    jacts.className = 'ah-acts';
+    jacts.appendChild(hubBtn('Dismiss', function () {
+      aact(api().bins_dismiss_join(live.key));
+    }, readOnly));
+    box.appendChild(jacts);
+    return;
+  }
+  var wrap = document.createElement('div');
+  wrap.className = 'tick-wrap';
+  var tick = document.createElement('input');
+  tick.type = 'checkbox';
+  tick.id = 'ah-pool';
+  tick.checked = !!r.pool;
+  tick.disabled = readOnly;
+  var label = document.createElement('label');
+  label.className = 'flabel';
+  label.setAttribute('for', 'ah-pool');
+  label.textContent = 'Joins the rotation';
+  wrap.appendChild(tick);
+  wrap.appendChild(label);
+  box.appendChild(wrap);
+  box.appendChild(cardLine('field-note muted',
+    'With bins standing, ticking this places the account and it joins at its next '
+    + 'flat moment — a short window to dismiss. Before any bins exist, Set up bins… '
+    + 'on the Rotation page pre-picks flagged accounts.'));
+  tick.addEventListener('change', function () {
+    aact(api().bins_pool(live.key, tick.checked));
+  });
+}
+
+function renderHubGuards(g, readOnly) {
+  var initial = $('ah-g-initial');
+  if (document.activeElement !== initial) {
+    initial.value = g.initialBalance === null || g.initialBalance === undefined
+      ? '' : String(g.initialBalance);
+  }
+  initial.disabled = !g.hasAccount || readOnly;
+  $('ah-g-all').checked = !!g.enabled;
+  $('ah-g-all').disabled = readOnly;
+  $('ah-g-add').disabled = readOnly;
+  $('ah-g-templates').disabled = readOnly;
+  $('ah-g-copy').disabled = readOnly;
+  var notes = [];
+  if (!g.enabled) notes.push('ALL OFF — every rule is ignored until All on is ticked again');
+  if (!g.isSlave) {
+    notes.push('not copying as a slave yet — the rules stay with the account and act from '
+      + 'its first copied trade');
+  }
+  $('ah-g-note').textContent = notes.join(' · ');
+  $('ah-g-note').hidden = !notes.length;
+  var rows = $('ah-g-rows');
+  rows.textContent = '';
+  g.rules.forEach(function (r) { rows.appendChild(hubRuleRow(r, readOnly)); });
+  $('ah-g-empty').hidden = g.rules.length > 0;
+}
+
+function hubRuleRow(r, readOnly) {
+  // The Guards page's row, without its selection-and-footer model: clicking the row
+  // opens the rule's form, the row's own small buttons do the rest.
+  var row = document.createElement('div');
+  row.setAttribute('role', 'row');
+  row.className = 'grule' + (r.latched ? ' latched' : '') + (r.enabled ? '' : ' off');
+
+  var title = document.createElement('span');
+  title.setAttribute('role', 'cell');
+  title.className = 'grule-title';
+  title.textContent = r.title;
+  if (!r.enabled) title.appendChild(cardLine('cell-sub muted', 'off'));
+  else if (r.latched) title.appendChild(cardLine('pill red', 'HELD'));
+  row.appendChild(title);
+
+  var limit = document.createElement('span');
+  limit.setAttribute('role', 'cell');
+  limit.className = 'mono grule-limit';
+  limit.textContent = r.limitText || '—';
+  if (r.basis) limit.appendChild(cardLine('cell-sub muted', r.basis));
+  row.appendChild(limit);
+
+  row.appendChild(guardUsedCell(r));
+
+  var breach = document.createElement('span');
+  breach.setAttribute('role', 'cell');
+  breach.textContent = r.onBreach || '—';
+  if (r.actAt !== null && r.actAt !== undefined) {
+    breach.appendChild(cardLine('cell-sub muted', 'at ' + Math.round(r.actAt * 100) + '% of it'));
+  }
+  row.appendChild(breach);
+
+  var last = document.createElement('span');
+  last.setAttribute('role', 'cell');
+  last.className = 'grule-last';
+  if (r.last) {
+    var head = document.createElement('span');
+    head.className = 'cell-line';
+    head.appendChild(cardLine('muted', r.last.when + (r.last.ticket ? ' ' + r.last.ticket : '')));
+    head.appendChild(cardLine('gact-act ' + actionTone(r.last.action), r.last.action));
+    last.appendChild(head);
+    if (r.last.detail) last.appendChild(cardLine('cell-sub muted', r.last.detail));
+  } else {
+    last.appendChild(cardLine('muted', 'nothing yet'));
+  }
+  if (!readOnly) {
+    var tools = document.createElement('span');
+    tools.className = 'cell-line';
+    if (r.latched) {
+      var clear = document.createElement('button');
+      clear.type = 'button';
+      clear.className = 'row-btn';
+      clear.textContent = 'Clear';
+      clear.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        clearLatchFlow(r);
+      });
+      tools.appendChild(clear);
+    }
+    var flip = document.createElement('button');
+    flip.type = 'button';
+    flip.className = 'row-btn';
+    flip.textContent = r.enabled ? 'Off' : 'On';
+    flip.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      aact(api().guard_toggle_rule(D.tid, r.id));
+    });
+    tools.appendChild(flip);
+    var rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'row-btn';
+    rm.textContent = 'Remove';
+    rm.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      removeRuleFlow(r);
+    });
+    tools.appendChild(rm);
+    last.appendChild(tools);
+  }
+  row.appendChild(last);
+
+  if (!readOnly) {
+    row.addEventListener('click', function () { openRuleForm(r.type, r.id); });
+  }
+  return row;
 }
 
 function tdIsSlave() { return D.live && D.live.role === 'slave'; }
@@ -5245,6 +6257,21 @@ var pollTdetail = registerPoll('tdetail', 1000, function () {
       D.ov = live;
       renderTdHead(live);
       renderTdOverview(live);
+    }, function () { tdetailBusy = false; });
+    return;
+  }
+  if (D.tab === 'account') {
+    api().account_hub_state(tid).then(function (live) {
+      tdetailBusy = false;
+      if (S.page !== 'tdetail' || D.tab !== 'account' || tid !== D.tid) return;
+      if (!live.ok) {
+        toast(live.message, 'bad');
+        showPage('terminals');
+        return;
+      }
+      AH.live = live;
+      $('td-name').textContent = live.name;
+      renderAccountHub();
     }, function () { tdetailBusy = false; });
     return;
   }
@@ -5915,7 +6942,16 @@ function wire() {
   });
 
   // --- prop accounts page ---
-  $('pp-new').addEventListener('click', propNewFlow);
+
+  // --- rotation page ---
+  $('bins-new').addEventListener('click', binsNewFlow);
+  $('bins-period').addEventListener('click', binsPeriodFlow);
+  $('bins-breakers').addEventListener('click', binsBreakersFlow);
+  $('bins-setup').addEventListener('click', binsSetupFlow);
+  $('bins-stop').addEventListener('click', binsStopFlow);
+  $('bins-recompute').addEventListener('click', function () {
+    bact(api().bins_recompute());
+  });
 
   // --- settings page ---
   CFG_INPUTS.forEach(function (id) {
@@ -5950,7 +6986,49 @@ function wire() {
   // --- terminal detail page ---
   $('td-back').addEventListener('click', function () { showPage('terminals'); });
   $('td-tab-overview').addEventListener('click', function () { tdShowTab('overview'); });
+  $('td-tab-account').addEventListener('click', function () { tdShowTab('account'); });
   $('td-tab-settings').addEventListener('click', function () { tdShowTab('settings'); });
+
+  // --- the Account tab's own controls (the dynamic ones are built per render) ---
+  $('ah-name-save').addEventListener('click', function () {
+    if (!AH.live || !AH.live.key) return;
+    aact(api().rename_account(D.tid, $('ah-name').value));
+  });
+  $('ah-isprop').addEventListener('change', hubPropToggle);
+  $('ah-facts-save').addEventListener('click', hubFactsSave);
+  $('ah-cont').addEventListener('click', hubContPick);
+  $('ah-cont-clear').addEventListener('click', function () {
+    AHF.cont = null;
+    AHF.contPicked = false;
+    AH.drawn = '';
+    renderAccountHub();
+  });
+  $('ah-forget').addEventListener('click', hubForgetFlow);
+  $('ah-company').addEventListener('input', function () {
+    AHF.companyDirty = true;
+    companySuggest();
+  });
+  $('ah-company').addEventListener('focus', companySuggest);
+  $('ah-company').addEventListener('blur', function () {
+    // Late enough that a click on a suggestion lands first — the symbol field's way.
+    setTimeout(companyDropHide, 150);
+  });
+  $('ah-company').addEventListener('keydown', companyDropKey);
+  $('ah-fee').addEventListener('input', function () { AHF.feeDirty = true; });
+  $('ah-g-all').addEventListener('change', function () {
+    aact(api().guard_toggle_all(D.tid));
+  });
+  $('ah-g-initial').addEventListener('change', function () {
+    var g = AH.live ? AH.live.guards : null;
+    if (!g) return;
+    var had = g.initialBalance === null || g.initialBalance === undefined
+      ? '' : String(g.initialBalance);
+    var now = $('ah-g-initial').value.trim();
+    if (now !== had) aact(api().guard_set_initial(D.tid, now));
+  });
+  $('ah-g-add').addEventListener('click', function () { addRuleFlow(); });
+  $('ah-g-templates').addEventListener('click', function () { templatesFlow(); });
+  $('ah-g-copy').addEventListener('click', function () { copyFromFlow(); });
   $('ov-rule-edit').addEventListener('click', function () { tdShowTab('settings'); });
   $('td-login-btn').addEventListener('click', function () {
     if (D.tid) accountLoginFlow({ tid: D.tid });

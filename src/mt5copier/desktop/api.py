@@ -23,12 +23,14 @@ from typing import TYPE_CHECKING, Any
 from .. import (
     __version__,
     account_switch,
+    binner,
     ownership,
     release_notes,
     role_actions,
     shared_data,
     shared_db,
 )
+from .. import bins as bins_mod
 from .. import config as config_mod
 from .. import profiles as profiles_mod
 from ..catalog import LISTED, CatalogStore
@@ -39,6 +41,7 @@ from ..config import (
     NoStopPolicy,
     Role,
     SizingMode,
+    TerminalClosing,
     TerminalConfig,
     account_key,
     record_login,
@@ -56,6 +59,7 @@ from ..general_edit import (
     initial_general,
 )
 from ..guards import REGISTRY, GuardRule, GuardsDoc, Level
+from ..guards import book as guards_book
 from ..guards import model as guards_model
 from ..guards.base import money
 from ..guards.params import ZONE_HINT, ParamKind, ParamValue
@@ -74,7 +78,7 @@ from ..logging_setup import get_logger
 from ..news import HIGH, MEDIUM, symbol_currencies
 from ..paths import active_profile, is_frozen, log_dir
 from ..presentation import read_log_tail, row_info, slave_badge
-from ..prop_accounts import PROP_PREFIX, PropStore
+from ..prop_accounts import PHASE_FUNDED, Facts, FactsStore
 from ..protocol import (
     ACCOUNT_TRADE_MODE_DEMO,
     CHART_TIMEFRAMES,
@@ -124,6 +128,20 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 _TIMEFRAMES = dict(CHART_TIMEFRAMES)
+
+IDLE_AMBER_DAYS = 21
+"""Days without a fill at which an account's idle badge turns amber -- a safety margin
+under the prop firms' common 30-day inactivity rule."""
+
+IDLE_RED_DAYS = 27
+"""Days without a fill at which the badge turns red: the clock is nearly out."""
+
+IDLE_WARN_DAYS = 24
+"""Days without a fill at which the startup warning names the account out loud."""
+
+_WAKE_GRACE_S = 120.0
+"""How long a two-phase activation waits for a waking bin's terminals before going
+live with whoever connected; a straggler is named and anchored on first sight."""
 
 _ORDER_TYPES: dict[tuple[str, str], OrderType] = {
     ("buy", "limit"): OrderType.BUY_LIMIT,
@@ -216,10 +234,13 @@ class DesktopApi:
         """The shared symbol catalog, for the settings card. Its own instance beside the
         engine's: both read the same file, and an mtime check folds either's save into the
         other."""
-        self._prop_store = PropStore()
-        """The prop account containers, for the Prop accounts page and for resolving whose
-        rules a linked account reads. Its own instance beside the engine's, like the
-        catalog's: same file, mtime folds the saves together."""
+        self._prop_store = FactsStore()
+        """Each account's prop facts -- the designation, company, phase, fee and
+        predecessor the Account tab edits and the Prop page rolls up. Constructing it
+        folds any retired container chains into facts, once per database."""
+        self._bin_store = bins_mod.BinStore()
+        """The slave bins and their rotation, for the Rotation page and the cards'
+        RESTING pill. Its own instance beside the engine's, stamp-folded the same way."""
         self._window: webview.Window | None = None
         self._maximized = False
         self._logging_in: set[str] = set()
@@ -243,6 +264,14 @@ class DesktopApi:
         """The account-settings bank's stamp as last folded in here. A save in any window
         bumps it, and every window's next poll adopts the account's new settings -- one
         memory for the machine, never a per-profile copy."""
+        self._fills_stamp: int | None = None
+        self._last_fills: dict[str, float] = {}
+        """Each account's newest fill moment (the guard state's ``last_fill`` section),
+        re-read when any profile saves guard state: what the days-idle badges and the
+        startup inactivity warning count from."""
+        self._idle_from: float | None = None
+        """When the first state poll ran: the startup inactivity warning rides the poll
+        for its first two minutes, then the badges alone carry the story."""
 
     def attach(self, window: webview.Window) -> None:
         self._window = window
@@ -254,6 +283,7 @@ class DesktopApi:
         Called from the polls that read them."""
         shared_data.refresh_names(self._cfg)
         self._refresh_policies()
+        self._refresh_last_fills()
         try:
             stamp = shared_db.get().stamp(shared_db.GUARDS)
         except sqlite3.Error:
@@ -300,6 +330,57 @@ class DesktopApi:
                 changed = True
         if changed:
             self._persist()
+
+    def _refresh_last_fills(self) -> None:
+        """Adopt the newest fill times when any profile's save moved the guard state --
+        one cheap SELECT against the stamp, the way every shared store is polled."""
+        try:
+            stamp = shared_db.get().stamp(shared_db.GUARD_STATE)
+        except sqlite3.Error:
+            return
+        if stamp == self._fills_stamp:
+            return
+        self._fills_stamp = stamp
+        self._last_fills = guards_book.last_fills()
+
+    def _idle_of(self, key: str | None, now: float) -> tuple[int | None, str]:
+        """How many whole days since a trade filled on this account, and the tier the
+        badge earns for it: '' while quiet, 'yellow' from IDLE_AMBER_DAYS, 'red' from
+        IDLE_RED_DAYS. An account never seen filling has no clock to show."""
+        if key is None:
+            return None, ""
+        ts = self._last_fills.get(key)
+        if ts is None:
+            return None, ""
+        days = max(0, int((now - ts) // 86400.0))
+        tier = "red" if days >= IDLE_RED_DAYS else "yellow" if days >= IDLE_AMBER_DAYS else ""
+        return days, tier
+
+    def _idle_events(self, now: float) -> list[dict[str, Any]]:
+        """A once-per-start warning for accounts drifting toward a 30-day inactivity
+        rule -- the rotation backstop's loud half. Carried by the state poll for its
+        first two minutes and toasted once by the page (the problem-events pattern);
+        after that the cards' idle badges carry it quietly."""
+        if self._idle_from is None:
+            self._idle_from = now
+        if now - self._idle_from > 120.0:
+            return []
+        self._refresh_last_fills()
+        said: list[str] = []
+        for key, ts in sorted(self._last_fills.items()):
+            days = int((now - ts) // 86400.0)
+            if days >= IDLE_WARN_DAYS:
+                said.append(f"{self._account_name(key)} ({days}d)")
+        if not said:
+            return []
+        count = len(said)
+        return [
+            {
+                "key": "idle|" + ",".join(said),
+                "text": f"{count} account{'' if count == 1 else 's'} idle "
+                f"{IDLE_WARN_DAYS}+ days: {', '.join(said)}",
+            }
+        ]
 
     # --- window chrome ----------------------------------------------------------------------
 
@@ -446,6 +527,7 @@ class DesktopApi:
             "sizing": self._sizing(),
             "guardEvents": self._guard_events(now),
             "problemEvents": self._problem_events(now),
+            "idleEvents": self._idle_events(now),
             "workersLive": health["live"],
             "workersTotal": health["supervised"],
         }
@@ -756,6 +838,7 @@ class DesktopApi:
         # Whether the owning profile's window is open decides what the card may offer:
         # open means the change is made there, closed means Take ownership is the door.
         owner_open = owned_by is not None and profiles_mod.is_running(owned_by)
+        idle_days, idle_tier = self._idle_of(key, time.time())
         return {
             "tid": tid,
             "name": info.label,
@@ -793,6 +876,9 @@ class DesktopApi:
             "risk": risk,
             "marginUsed": margin_used,
             "marginTier": margin_tier,
+            "idleDays": idle_days,
+            "idleTier": idle_tier,
+            "resting": self._bin_store.current().resting(key),
         }
 
     def terminals_state(self) -> dict[str, Any]:
@@ -1124,13 +1210,17 @@ class DesktopApi:
         before = set(self._cfg.terminals)
         config_mod.merge_discovery(self._cfg, found)
         config_mod.fold_ctrader_accounts(self._cfg)
-        new = set(self._cfg.terminals) - before
+        after = set(self._cfg.terminals)
+        new = after - before
+        gone = before - after
         why = self._persist()
         if why is not None:
             return _no(why)
         message = f"{len(found)} terminals found"
         if new:
             message += f", {len(new)} new"
+        if gone:
+            message += f", {len(gone)} removed from this machine"
         return _ok(message + ".")
 
     # --- account login ------------------------------------------------------------------------
@@ -1518,28 +1608,6 @@ class DesktopApi:
                 return view
         return None
 
-    def _rules_key(self, key: str | None) -> str | None:
-        """The identity this account's guard rules live under: its prop container's when
-        it is linked into one, else the raw key. Saves and reads must agree on it, so every
-        guards endpoint resolves through here; guard *state* never does."""
-        return self._prop_store.current().rules_key(key)
-
-    def _prop_of(self, key: str | None) -> dict[str, Any] | None:
-        """The page-header note for a linked account: whose rules it is reading."""
-        if key is None:
-            return None
-        found = self._prop_store.current().container_of(key)
-        if found is None:
-            return None
-        cid, c = found
-        return {
-            "id": cid,
-            "name": c.name,
-            "stage": c.stages.index(key) + 1,
-            "stages": len(c.stages),
-            "current": c.current == key,
-        }
-
     def _save_guards(self, key: str, guards: Any) -> str | None:
         """One assignment into the shared doc, then the store; the engine reads the doc live.
         Returns why the write failed, or None -- the change then holds until the app closes,
@@ -1708,8 +1776,7 @@ class DesktopApi:
 
         report = engine.guard_report(tid)
         key = self._account_of_view(chosen)
-        rkey = self._rules_key(key)
-        guards = self._guards_doc.for_account(rkey)
+        guards = self._guards_doc.for_account(key)
         actions = engine.guard_actions(tid)
         last_by_rule: dict[str, GuardAction] = {}
         for a in actions:
@@ -1734,8 +1801,8 @@ class DesktopApi:
         others = []
         offered: set[str] = set()
         for view in engine.views():
-            vkey = self._rules_key(account_key(view.cfg.last_login, view.cfg.last_server))
-            if view.cfg.terminal_id == tid or vkey is None or vkey == rkey or vkey in offered:
+            vkey = account_key(view.cfg.last_login, view.cfg.last_server)
+            if view.cfg.terminal_id == tid or vkey is None or vkey == key or vkey in offered:
                 continue
             held = self._guards_doc.for_account(vkey).rules
             if held:
@@ -1752,7 +1819,6 @@ class DesktopApi:
             "selected": tid,
             "hasAccount": key is not None,
             "ownedBy": ownership.owned_elsewhere(key),
-            "prop": self._prop_of(key),
             "isSlave": chosen.cfg.role is Role.SLAVE,
             "currency": report.currency,
             "enabled": report.enabled,
@@ -1778,8 +1844,7 @@ class DesktopApi:
         key = self._account_of_view(view)
         if key is None:
             return "this terminal's account is not known yet: connect it once"
-        rkey = self._rules_key(key) or key
-        return rkey, self._guards_doc.for_account(rkey)
+        return key, self._guards_doc.for_account(key)
 
     def guard_form(self, tid: str, rule_type: str, rule_id: str | None) -> dict[str, Any]:
         """The form for one rule, built from the parameters the rule declares -- the same
@@ -2016,9 +2081,9 @@ class DesktopApi:
         return _ok(f"rules from {said}")
 
     # --- the prop accounts page ---------------------------------------------------------------
-    # Containers with a chain of stages, so a new challenge login inherits the container's
-    # guards. The page is a window onto the shared store: every profile and instance shows
-    # the same containers, and all the state lives in prop_accounts.json + guards.json.
+    # Per-account prop facts behind the Account tab's one card; the page itself is a
+    # read-only roll-up by company. Every profile and instance shows the same facts:
+    # they live in shared.db beside the guards, keyed by raw account key.
 
     def _view_of_account(self, key: str) -> TerminalView | None:
         """The connected terminal this account is logged into right now, if any."""
@@ -2042,43 +2107,89 @@ class DesktopApi:
         """The friendly name when one is kept, else the key itself (``login@server``)."""
         return self._cfg.account_names.get(key) or key
 
-    def prop_state(self) -> dict[str, Any]:
-        """Everything the Prop accounts page redraws from: each container with its chain,
-        its rules as guards.json holds them under the container's identity, and the
-        accounts that could be linked."""
+    def account_hub_state(self, tid: str) -> dict[str, Any]:
+        """Everything the terminal detail page's Account tab redraws from: the account's
+        identity and friendly name, its prop designation, its guard rules (the Guards
+        page's own reading, embedded whole) and its place in the rotation -- one call per
+        poll, so everything the account itself carries is set from the one page. The
+        Guards, Prop and Rotation pages stay the fleet-wide ledgers of the same facts."""
         self._refresh_shared()
-        doc = self._prop_store.current()
-        linked = {s for c in doc.containers.values() for s in c.stages}
-        containers = []
-        for cid, c in sorted(doc.containers.items(), key=lambda kv: kv[1].name.casefold()):
-            guards = self._guards_doc.for_account(PROP_PREFIX + cid)
-            stages = []
-            for i, key in enumerate(c.stages):
-                view = self._view_of_account(key)
-                stages.append(
-                    {
-                        "key": key,
-                        "name": self._account_name(key),
-                        "stage": i + 1,
-                        "current": i == len(c.stages) - 1,
-                        "connected": self._cfg.display_name(view.cfg.terminal_id)
-                        if view is not None
-                        else None,
-                        "tid": view.cfg.terminal_id if view is not None else None,
-                    }
-                )
-            containers.append(
-                {
-                    "id": cid,
-                    "name": c.name,
-                    "rules": len(guards.rules),
-                    "enabled": guards.enabled,
-                    "initialBalance": guards.initial_balance,
-                    "stages": stages,
-                }
-            )
-        # Any account the copier knows and no chain holds can be linked: the terminals'
-        # current and remembered logins, and every account ever given a friendly name.
+        tcfg = self._cfg.terminals.get(str(tid))
+        if tcfg is None:
+            return _no("that terminal is gone; rescan")
+        tid = tcfg.terminal_id
+        name = self._cfg.display_name(tid)
+        key = account_key(tcfg.last_login, tcfg.last_server)
+        if key is None:
+            return {"ok": True, "name": name, "key": None}
+        guards: dict[str, Any] | None = self.guards_state(tid)
+        if guards is not None and guards.get("selected") != tid:
+            # The guards reading could not key rules to this terminal and fell back to
+            # another chip: better no editor here than someone else's rules.
+            guards = None
+        prop_doc = self._prop_store.current()
+        facts = prop_doc.of(key)
+        cont = None
+        if facts.continues:
+            past = prop_doc.of(facts.continues)
+            cont = {
+                "key": facts.continues,
+                "name": self._account_name(facts.continues),
+                "phase": past.phase,
+            }
+        # Any other account the copier knows can be the one this carries on from; its
+        # phase rides along so picking a predecessor can preset this one's.
+        choices = [
+            {
+                "key": akey,
+                "name": self._account_name(akey),
+                "phase": prop_doc.of(akey).phase if prop_doc.of(akey).is_prop else None,
+            }
+            for akey in self._known_accounts()
+            if akey != key
+        ]
+        choices.sort(key=lambda a: str(a["name"]).casefold())
+        bins_doc = self._bin_store.current()
+        held = bins_doc.bin_of(key)
+        bin_row = None
+        if held is not None:
+            bid, b = held
+            bin_row = {
+                "name": b.name,
+                "live": bins_doc.rotation.active == bid and not bins_doc.rotation.retired,
+                "resting": bins_doc.resting(key),
+            }
+        joining = None
+        if bin_row is None and key in bins_doc.pool and bins_doc.bins:
+            joining = self._pool_join_state(key, bins_doc, time.time())
+        return {
+            "ok": True,
+            "name": name,
+            "key": key,
+            "accountName": self._cfg.account_names.get(key),
+            "ownedBy": ownership.owned_elsewhere(key),
+            "prop": {
+                "isProp": facts.is_prop,
+                "company": facts.company,
+                "phase": facts.phase,
+                "feePaid": facts.fee_paid,
+                "continues": cont,
+                "kept": not facts.is_prop and facts.worth_keeping(),
+                "choices": choices,
+                "companies": prop_doc.companies(),
+            },
+            "rotation": {
+                "bin": bin_row,
+                "pool": key in bins_doc.pool,
+                "rotationOn": bins_doc.rotation.active is not None,
+                "joining": joining,
+            },
+            "guards": guards,
+        }
+
+    def _known_accounts(self) -> list[str]:
+        """Every account the copier knows: the terminals' current and remembered logins,
+        and every account ever given a friendly name."""
         known: dict[str, None] = {}
         for view in self._engine.views():
             akey = self._account_of_view(view)
@@ -2090,62 +2201,178 @@ class DesktopApi:
                 known.setdefault(akey, None)
         for akey in self._cfg.account_names:
             known.setdefault(akey, None)
-        linkable = [
-            {"key": akey, "name": self._account_name(akey)} for akey in known if akey not in linked
-        ]
-        linkable.sort(key=lambda a: str(a["name"]).casefold())
-        return {"containers": containers, "linkable": linkable}
+        return list(known)
 
-    def prop_create(self, name: str) -> dict[str, Any]:
-        cid, why = self._prop_store.create(str(name or ""))
-        if why is not None:
-            return _no(why)
-        return {"ok": True, "id": cid, "message": f"prop account {str(name).strip()!r} created"}
-
-    def prop_rename(self, cid: str, name: str) -> dict[str, Any]:
-        why = self._prop_store.rename(str(cid), str(name or ""))
-        return _no(why) if why else _ok("renamed")
-
-    def prop_delete(self, cid: str) -> dict[str, Any]:
-        """Forget a container. The page asks first; the rules kept under its identity go
-        dormant in guards.json, and every stage falls back to its own raw identity."""
-        doc = self._prop_store.current()
-        c = doc.containers.get(str(cid))
-        why = self._prop_store.delete(str(cid))
-        if why is not None:
-            return _no(why)
-        said = f"prop account {c.name!r} deleted" if c is not None else "deleted"
-        return _ok(f"{said}; its accounts keep no rules of their own")
-
-    def prop_link_form(self, cid: str, key: str) -> dict[str, Any]:
-        """What the link dialog says before the person commits: what the account will
-        inherit (or seed, for a first link), the initial balance box's starting value, and
-        whether the previous stage's terminal settings can be copied over."""
+    def prop_state(self) -> dict[str, Any]:
+        """Everything the Prop accounts page redraws from: a read-only roll-up of the
+        declared prop accounts, grouped by company. Designation and details live on each
+        account's own Account tab -- every row links there -- and a closed login some
+        account carries on from never gets a row of its own: it trails its successor."""
         self._refresh_shared()
         doc = self._prop_store.current()
-        c = doc.containers.get(str(cid))
-        if c is None:
-            return _no("that prop account is gone")
-        key = str(key)
-        guards = self._guards_doc.for_account(PROP_PREFIX + str(cid))
-        own = self._guards_doc.for_account(key)
-        adopts = (
-            not guards.rules
-            and guards.initial_balance is None
-            and bool(own.rules or own.initial_balance is not None)
+        bins_doc = self._bin_store.current()
+        continued = doc.continued()
+        now = time.time()
+        groups: dict[str, dict[str, Any]] = {}
+        count = 0
+        for key, f in doc.facts.items():
+            if not f.is_prop or key in continued:
+                continue
+            count += 1
+            label = f.company
+            g = groups.setdefault(
+                label.casefold(),
+                {"company": label, "atRisk": 0.0, "fees": 0, "phases": {}, "rows": []},
+            )
+            phase = f.effective_phase
+            g["phases"][str(phase)] = g["phases"].get(str(phase), 0) + 1
+            if f.fee_paid:
+                g["atRisk"] += f.fee_paid * binner.stage_mult(phase)
+                g["fees"] += 1
+            view = self._view_of_account(key)
+            idle_days, idle_tier = self._idle_of(key, now)
+            held = bins_doc.bin_of(key)
+            lineage = [
+                {"login": past.split("@", 1)[0], "phase": doc.of(past).phase}
+                for past in doc.lineage(key)
+            ]
+            g["rows"].append(
+                {
+                    "key": key,
+                    "name": self._account_name(key),
+                    "phase": phase,
+                    "feePaid": f.fee_paid,
+                    "idleDays": idle_days,
+                    "idleTier": idle_tier,
+                    "bin": held[1].name if held is not None else None,
+                    "binLive": held is not None
+                    and bins_doc.rotation.active == held[0]
+                    and not bins_doc.rotation.retired,
+                    "pool": held is None and key in bins_doc.pool,
+                    "tid": view.cfg.terminal_id if view is not None else None,
+                    "lineage": lineage,
+                }
+            )
+        companies = sorted(
+            groups.values(), key=lambda g: (not g["company"], str(g["company"]).casefold())
         )
-        offer = self._settings_offer(c.current, key)
-        balance = guards.initial_balance if not adopts else own.initial_balance
-        return {
-            "ok": True,
-            "container": c.name,
-            "account": self._account_name(key),
-            "inherits": len(guards.rules),
-            "adopts": len(own.rules) if adopts else 0,
-            "dormant": len(own.rules) if (own.rules and not adopts) else 0,
-            "initialBalance": balance,
-            "settingsOffer": offer,
-        }
+        for g in companies:
+            rows: list[dict[str, Any]] = g["rows"]
+            rows.sort(key=lambda r: (-int(r["phase"]), str(r["name"]).casefold()))
+            if not g.pop("fees"):
+                g["atRisk"] = None
+        return {"companies": companies, "count": count}
+
+    def prop_facts_save(
+        self,
+        key: str,
+        is_prop: bool,
+        company: str,
+        fee_text: str,
+        phase_text: str,
+        continues_key: str | None,
+        copy_rules: bool,
+        copy_settings: bool,
+    ) -> dict[str, Any]:
+        """The merged card's one save: the four facts land together, like the name -- no
+        modal. ``copy_rules`` is the copy-once moment, sent exactly when the person
+        picked the predecessor in this sitting: its guard rules and initial balance are
+        copied onto this account's own key (and, if asked, its slave settings), then
+        diverge freely -- the Copy from flow's semantics, run at designation. A save
+        that merely carries a standing ``continues`` forward never re-copies. Toggling
+        the designation off keeps the stored facts; only Forget clears them."""
+        key = str(key or "").strip()
+        who = ownership.owned_elsewhere(key)
+        if who is not None:
+            return _no(f"read-only: {key} is owned by profile {who!r}")
+        fee_said = str(fee_text or "").replace(",", "").replace(" ", "").strip()
+        fee: float | None = None
+        if fee_said:
+            try:
+                fee = float(fee_said)
+            except ValueError:
+                return _no(f"{fee_said!r} is not a number")
+            if fee < 0:
+                return _no("the fee cannot be negative")
+        phase_said = str(phase_text or "").strip()
+        phase: int | None = None
+        if phase_said:
+            if not phase_said.isdigit() or not (1 <= int(phase_said) <= PHASE_FUNDED):
+                return _no("the phase is 1 to 3, or funded")
+            phase = int(phase_said)
+        before = self._prop_store.current().of(key)
+        facts = Facts(
+            is_prop=bool(is_prop),
+            company=str(company or "").strip(),
+            phase=phase,
+            fee_paid=fee,
+            continues=str(continues_key or "").strip() or None,
+        )
+        why = self._prop_store.save(key, facts)
+        if why is not None:
+            return _no(why)
+        marked = facts.is_prop and not before.is_prop
+        if marked:
+            said = f"{self._account_name(key)} is a prop account now."
+        elif before.is_prop and not facts.is_prop:
+            said = "Not a prop account any more; the details are kept."
+        else:
+            said = "Details saved."
+        messages: list[dict[str, Any]] = [{"text": said, "tone": "ok"}]
+        if facts.continues and copy_rules:
+            messages.extend(self._copy_once(facts.continues, key))
+            if copy_settings:
+                messages.append(self._copy_stage_settings(facts.continues, key))
+        return {"ok": True, "messages": messages}
+
+    def _copy_once(self, src: str, dst: str) -> list[dict[str, Any]]:
+        """The mark-time inheritance: the predecessor's guard rules and initial balance
+        copied onto the new login's own key, once; edits after diverge freely. The rules
+        become the account's own -- there is no shared identity to read through."""
+        held = self._guards_doc.for_account(src)
+        if not held.rules and held.initial_balance is None:
+            return [
+                {
+                    "text": f"{self._account_name(src)} had no rules or balance to copy.",
+                    "tone": "warn",
+                }
+            ]
+        own = self._guards_doc.for_account(dst)
+        out: list[dict[str, Any]] = []
+        if own.rules:
+            out.append(
+                {
+                    "text": f"Its own {len(own.rules)} rule(s) were replaced by the copy.",
+                    "tone": "warn",
+                }
+            )
+        why = self._save_guards(dst, held.model_copy(deep=True))
+        if why is not None:
+            return [{"text": why, "tone": "bad"}]
+        bits = []
+        if held.rules:
+            bits.append(f"{len(held.rules)} rule(s)")
+        if held.initial_balance is not None:
+            bits.append(f"initial balance {money(held.initial_balance)}")
+        out.insert(
+            0,
+            {
+                "text": f"Copied {' and '.join(bits)} from {self._account_name(src)}"
+                " — this account's own from here on.",
+                "tone": "",
+            },
+        )
+        return out
+
+    def prop_forget(self, key: str) -> dict[str, Any]:
+        """The explicit Forget these details: clears the stored facts whole. The page
+        asks first; guard rules are untouched -- they are the account's own."""
+        key = str(key or "").strip()
+        who = ownership.owned_elsewhere(key)
+        if who is not None:
+            return _no(f"read-only: {key} is owned by profile {who!r}")
+        why = self._prop_store.forget(key)
+        return _no(why) if why else _ok("the prop details are forgotten")
 
     def _settings_offer(self, prev_key: str | None, new_key: str) -> dict[str, Any] | None:
         """Whether linking can copy the previous stage's terminal settings: only when the
@@ -2163,83 +2390,6 @@ class DesktopApi:
             "from": self._cfg.display_name(src.terminal_id),
             "to": self._cfg.display_name(dst.terminal_id),
         }
-
-    def prop_link(
-        self, cid: str, key: str, initial_text: str, copy_settings: bool
-    ) -> dict[str, Any]:
-        """Link an account as the container's current stage. A first link into an empty
-        container adopts the account's own rules and initial balance as the container's --
-        that is what makes a container out of an already guarded account -- and any balance
-        typed in the dialog lands on the container, where every stage reads it."""
-        cid, key = str(cid), str(key)
-        who = ownership.owned_elsewhere(key)
-        if who is not None:
-            return _no(f"read-only: {key} is owned by profile {who!r}")
-        text = str(initial_text or "").replace(",", "").replace(" ", "").strip()
-        balance: float | None = None
-        if text:
-            try:
-                balance = float(text)
-            except ValueError:
-                return _no("the initial balance did not read as an amount")
-            if balance <= 0:
-                return _no("the initial balance must be more than 0")
-        doc = self._prop_store.current()
-        c = doc.containers.get(cid)
-        if c is None:
-            return _no("that prop account is gone")
-        prev_key = c.current
-        rkey = PROP_PREFIX + cid
-        guards = self._guards_doc.for_account(rkey)
-        own = self._guards_doc.for_account(key)
-        why = self._prop_store.link(cid, key)
-        if why is not None:
-            return _no(why)
-        messages: list[dict[str, Any]] = [
-            {"text": f"{self._account_name(key)} is now {c.name!r}'s current stage.", "tone": "ok"}
-        ]
-        changed = False
-        if (
-            not guards.rules
-            and guards.initial_balance is None
-            and (own.rules or own.initial_balance is not None)
-        ):
-            # First guarded account into an empty container: its rules BECOME the
-            # container's. The raw entry stays in guards.json untouched -- dormant while
-            # linked, and the fallback if the account is ever unlinked.
-            guards = own
-            changed = True
-            said = f"{len(own.rules)} rule(s)" if own.rules else "its initial balance"
-            messages.append(
-                {"text": f"Took over {said} from {self._account_name(key)}.", "tone": ""}
-            )
-        elif guards.rules:
-            messages.append(
-                {
-                    "text": f"It now reads {c.name!r}'s {len(guards.rules)} rule(s).",
-                    "tone": "",
-                }
-            )
-            if own.rules:
-                messages.append(
-                    {
-                        "text": f"Its own {len(own.rules)} rule(s) lie dormant while linked.",
-                        "tone": "warn",
-                    }
-                )
-        if balance is not None and balance != guards.initial_balance:
-            guards = guards.model_copy(update={"initial_balance": balance})
-            changed = True
-            messages.append({"text": f"Initial balance {money(balance)}.", "tone": ""})
-        if changed:
-            # Only a link that actually moved rules or the balance writes guards.json: a
-            # plain link is the map's business alone, and guards.json never forgets a key.
-            save_why = self._save_guards(rkey, guards)
-            if save_why is not None:
-                messages.append({"text": save_why, "tone": "bad"})
-        if copy_settings:
-            messages.append(self._copy_stage_settings(prev_key, key))
-        return {"ok": True, "messages": messages}
 
     def _copy_stage_settings(self, prev_key: str | None, new_key: str) -> dict[str, Any]:
         """Copy the previous stage's terminal settings onto the new stage's terminal --
@@ -2274,19 +2424,652 @@ class DesktopApi:
             self._persist()
         return {"text": f"Settings copied from {offer['from']} to {offer['to']}.", "tone": "ok"}
 
-    def prop_unlink(self, cid: str, key: str) -> dict[str, Any]:
-        """Take an account out of a chain. Its rules identity falls back to whatever
-        guards.json still holds under its raw key -- usually nothing."""
-        who = ownership.owned_elsewhere(str(key))
-        if who is not None:
-            return _no(f"read-only: {key} is owned by profile {who!r}")
-        why = self._prop_store.unlink(str(cid), str(key))
+    # --- the rotation page ------------------------------------------------------------------
+
+    def _bin_open_count(self, b: bins_mod.Bin, dormant: set[str]) -> tuple[int, list[str]]:
+        """What the flat check can see on a bin's members: open positions plus resting
+        orders across every member with a readable book, and the members whose book is
+        not readable right now (no connected terminal, or a failed read). A dormant
+        member answers from the record instead: its terminal is closed *because* it
+        was seen flat, and resting keeps flatness monotonic."""
+        total = 0
+        unknown: list[str] = []
+        for key in b.members:
+            if key in dormant:
+                continue
+            view = self._view_of_account(key)
+            snap = view.snapshot if view is not None else None
+            if snap is None:
+                unknown.append(self._account_name(key))
+                continue
+            if snap.open_positions is not None:
+                total += len(snap.open_positions)
+            elif snap.positions is not None:
+                total += snap.positions
+            else:
+                unknown.append(self._account_name(key))
+                continue
+            total += len(snap.pending_orders or ())
+        return total, unknown
+
+    def _bin_facts(self, doc: bins_mod.BinsDoc, now: float) -> dict[str, binner.AccountFacts]:
+        """Everything the rebinner may know about each binned account, assembled from
+        the stores. Unknown stays unknown -- the binner prices absence, never crashes
+        on it -- and a missing fee weighs in at a flat baseline so value balancing
+        still means something before every fee is entered."""
+        prop = self._prop_store.current()
+        facts: dict[str, binner.AccountFacts] = {}
+        for b in doc.bins.values():
+            for key in b.members:
+                facts[key] = self._account_facts(key, prop, now)
+        return facts
+
+    def _account_facts(self, key: str, prop: Any, now: float) -> binner.AccountFacts:
+        """One account's :class:`~mt5copier.binner.AccountFacts`, assembled from the
+        stores -- the rebinner's and the setup flow's shared reading."""
+        facts = prop.of(key)
+        stage = facts.effective_phase if facts.is_prop else 1
+        fee: float | None = facts.fee_paid if facts.is_prop else None
+        guards = self._guards_doc.for_account(key)
+        initial = guards.initial_balance
+        risk_limit: float | None = None
+        for rule in guards.rules:
+            if rule.type != "daily_loss" or not rule.enabled:
+                continue
+            params, problems = rule.resolved()
+            limit = params.get("limit")
+            if problems or not isinstance(limit, int | float):
+                continue
+            pct: float | None = None
+            if params.get("unit") == "percent":
+                pct = float(limit)
+            elif initial:
+                pct = float(limit) / initial * 100.0
+            if pct is not None and (risk_limit is None or pct < risk_limit):
+                risk_limit = pct
+        view = self._view_of_account(key)
+        snap = view.snapshot if view is not None else None
+        equity = snap.equity if snap is not None else None
+        fragility = 0.0
+        if equity is not None and initial:
+            fragility = min(1.0, max(0.0, (initial - equity) / initial))
+        pinned = False
+        if snap is not None:
+            if snap.open_positions is not None:
+                pinned = bool(snap.open_positions)
+            elif snap.positions is not None:
+                pinned = snap.positions > 0
+        # The firm the anti-affinity separates by: the entered company first -- entered
+        # beats guessed, the phase's own philosophy -- falling back to parsing the
+        # server name only when nothing was entered.
+        if facts.is_prop and facts.company:
+            firm = facts.company.casefold()
+        else:
+            server = key.split("@", 1)[1] if "@" in key else ""
+            firm = server.split("-")[0].split(".")[0].casefold()
+        return binner.AccountFacts(
+            key=key,
+            firm=firm,
+            stage=stage,
+            value=(fee if fee else 100.0) * binner.stage_mult(stage),
+            risk_limit=risk_limit,
+            fragility=fragility,
+            days_idle=self._idle_of(key, now)[0],
+            pinned=pinned,
+        )
+
+    def bins_state(self) -> dict[str, Any]:
+        """Everything the Rotation page redraws from, in one call per poll."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        now = time.time()
+        rot = doc.rotation
+        anchors = dict(rot.start_equity)
+        dormant = self._engine.dormant_accounts()
+        binned = {k for b in doc.bins.values() for k in b.members}
+        rows = []
+        for bid, b in sorted(doc.bins.items(), key=lambda kv: kv[1].name.casefold()):
+            is_active = rot.active == bid
+            members = []
+            max_idle: int | None = None
+            start_sum = 0.0
+            now_sum = 0.0
+            for key in b.members:
+                view = self._view_of_account(key)
+                snap = view.snapshot if view is not None else None
+                equity = snap.equity if snap is not None else None
+                open_n: int | None = None
+                if snap is not None:
+                    if snap.open_positions is not None:
+                        open_n = len(snap.open_positions) + len(snap.pending_orders or ())
+                    elif snap.positions is not None:
+                        open_n = snap.positions
+                idle_days, idle_tier = self._idle_of(key, now)
+                if idle_days is not None:
+                    max_idle = idle_days if max_idle is None else max(max_idle, idle_days)
+                if is_active and key in anchors and equity is not None and anchors[key] > 0:
+                    start_sum += anchors[key]
+                    now_sum += equity
+                asleep = key in dormant
+                last = self._engine.last_equity(key) if asleep else None
+                members.append(
+                    {
+                        "key": key,
+                        "name": self._account_name(key),
+                        "connected": self._cfg.display_name(view.cfg.terminal_id)
+                        if view is not None
+                        else None,
+                        "equity": equity,
+                        "open": open_n,
+                        "idleDays": idle_days,
+                        "idleTier": idle_tier,
+                        "dormant": asleep,
+                        "lastEquity": last[0] if last is not None else None,
+                        "lastSeen": last[1] if last is not None else None,
+                    }
+                )
+            rows.append(
+                {
+                    "id": bid,
+                    "name": b.name,
+                    "posture": b.posture,
+                    "active": is_active,
+                    "held": bid in rot.holds,
+                    "maxIdle": max_idle,
+                    "periodPl": (now_sum - start_sum) / start_sum if start_sum > 0 else None,
+                    "members": members,
+                }
+            )
+        # Any account the copier knows, the master's and the binned aside, can join a
+        # bin -- the prop page's "linkable" reading, for the same reason: bins are
+        # machine-wide, terminals are not.
+        master_key = None
+        if self._cfg.master is not None:
+            mcfg = self._cfg.master
+            master_key = account_key(mcfg.last_login, mcfg.last_server)
+        prop_doc = self._prop_store.current()
+        binnable = []
+        for akey in self._known_accounts():
+            if akey in binned or akey == master_key:
+                continue
+            pf = prop_doc.of(akey)
+            if pf.is_prop and pf.company:
+                firm = pf.company.casefold()
+            else:
+                server = akey.split("@", 1)[1] if "@" in akey else ""
+                firm = server.split("-")[0].split(".")[0].casefold()
+            binnable.append(
+                {
+                    "key": akey,
+                    "name": self._account_name(akey),
+                    "firm": firm,
+                    "stage": pf.effective_phase if pf.is_prop else None,
+                    "fee": pf.fee_paid if pf.is_prop else None,
+                    "pool": akey in doc.pool,
+                }
+            )
+        binnable.sort(key=lambda a: str(a["name"]).casefold())
+        # The pending joins: flagged accounts the binner has placed, landing at their
+        # flat moments once the veto window passes. Every flagged, unbinned account
+        # gets its reading here -- one that cannot be placed is said in words.
+        joins: list[dict[str, Any]] = []
+        if doc.bins:
+            for a in binnable:
+                if not a["pool"]:
+                    continue
+                state = self._pool_join_state(str(a["key"]), doc, now)
+                if state is not None:
+                    joins.append({"key": a["key"], "name": a["name"], **state})
+        due = (
+            rot.active is not None
+            and rot.activated_at is not None
+            and now - rot.activated_at >= doc.period_days * 86400.0
+        )
+        day = None
+        if rot.active is not None and rot.activated_at is not None:
+            day = int((now - rot.activated_at) // 86400.0) + 1
+        # The rebinner's advisory half, recomputed per poll (the fleet is small): who
+        # trades next, and the day-25 assertion said per account.
+        facts = self._bin_facts(doc, now)
+        order = binner.ordering(doc.bins, facts, rot.active)
+        by_id = {r["id"]: r for r in rows}
+        order_out = [
+            {"id": bid, "name": by_id[bid]["name"], "idle": by_id[bid]["maxIdle"]}
+            for bid in order
+            if bid in by_id
+        ]
+        warnings = binner.idle_warnings(order, doc.bins, facts, doc.period_days)
+        if doc.bins and doc.dormancy and self._cfg.close_terminals is TerminalClosing.NEVER:
+            warnings.append(
+                "dormancy is on but the app's close-terminals setting says never close: "
+                "a resting bin stops its workers, the terminal windows stay open"
+            )
+        n_binned = sum(len(b.members) for b in doc.bins.values())
+        if n_binned:
+            k_rec = min(4, max(1, -(-n_binned // 4)))
+            if len(doc.bins) != k_rec:
+                warnings.append(
+                    f"with {n_binned} binned account{'' if n_binned == 1 else 's'}, "
+                    f"{k_rec} bin{'' if k_rec == 1 else 's'} of ~4 is the shape "
+                    f"(weekly period keeps every idle gap under ~21 days)"
+                )
+        proposal: dict[str, Any] | None = None
+        held = doc.proposal
+        if held is not None:
+            moves_raw = held.get("moves")
+            moves_out: list[dict[str, Any]] = []
+            touches_live = False
+            if isinstance(moves_raw, list):
+                for m in moves_raw:
+                    if not isinstance(m, dict):
+                        continue
+                    mk, frm, to = m.get("key"), m.get("from"), m.get("to")
+                    if not (isinstance(mk, str) and isinstance(frm, str) and isinstance(to, str)):
+                        continue
+                    if rot.active is not None and rot.active in (frm, to):
+                        touches_live = True
+                    why = m.get("why")
+                    moves_out.append(
+                        {
+                            "key": mk,
+                            "name": self._account_name(mk),
+                            "from": doc.bins[frm].name if frm in doc.bins else frm,
+                            "to": doc.bins[to].name if to in doc.bins else to,
+                            "why": why if isinstance(why, str) else "",
+                        }
+                    )
+            notes_raw = held.get("notes")
+            at = held.get("computed_at")
+            proposal = {
+                "moves": moves_out,
+                "notes": [x for x in notes_raw if isinstance(x, str)]
+                if isinstance(notes_raw, list)
+                else [],
+                "computedAt": float(at) if isinstance(at, int | float) else None,
+                "touchesLive": touches_live,
+            }
+        return {
+            "bins": rows,
+            "binnable": binnable,
+            "joins": joins,
+            "order": order_out,
+            "warnings": warnings,
+            "proposal": proposal,
+            "rotation": {
+                "active": rot.active,
+                "activeName": doc.bins[rot.active].name if rot.active in doc.bins else None,
+                "day": day,
+                "periodDays": doc.period_days,
+                "due": due,
+                "retired": rot.retired,
+                "retiredPl": rot.retired_pl,
+                "eligibleInH": max(0.0, (rot.eligible_at - now) / 3600.0)
+                if rot.retired and rot.eligible_at is not None
+                else 0.0,
+                "stopPct": doc.stop_pct,
+                "cooldownDays": doc.cooldown_days,
+                "waking": rot.waking,
+                "wakingName": doc.bins[rot.waking].name if rot.waking in doc.bins else None,
+                "dormancy": doc.dormancy,
+            },
+        }
+
+    def bins_create(self, name: str) -> dict[str, Any]:
+        bid, why = self._bin_store.create(str(name or ""))
         if why is not None:
             return _no(why)
-        own = self._guards_doc.for_account(str(key))
-        if own.rules:
-            return _ok(f"unlinked; it reads its own {len(own.rules)} rule(s) from before again")
-        return _ok("unlinked; it keeps no rules of its own now")
+        return {"ok": True, "id": bid, "message": f"bin {str(name).strip()!r} created"}
+
+    def bins_rename(self, bid: str, name: str) -> dict[str, Any]:
+        why = self._bin_store.rename(str(bid), str(name or ""))
+        return _no(why) if why else _ok("renamed")
+
+    def bins_delete(self, bid: str) -> dict[str, Any]:
+        why = self._bin_store.delete(str(bid))
+        return _no(why) if why else _ok("bin deleted; its accounts are unbinned")
+
+    def bins_posture(self, bid: str, posture: str) -> dict[str, Any]:
+        why = self._bin_store.set_posture(str(bid), str(posture))
+        return _no(why) if why else _ok(f"posture set to {posture}")
+
+    def bins_assign(self, key: str, bid: str | None) -> dict[str, Any]:
+        why = self._bin_store.assign(str(key), str(bid) if bid else None)
+        if why is not None:
+            return _no(why)
+        return _ok("moved" if bid else "unbinned; it trades by its own settings")
+
+    def bins_assign_many(self, keys: list[str], bid: str) -> dict[str, Any]:
+        """Several accounts into one bin in a single gesture. Each lands on its own --
+        one refusal (say, a stale row already binned from another window) never holds
+        the rest back; whatever was refused is said by name."""
+        took = 0
+        refused: list[str] = []
+        for key in keys:
+            why = self._bin_store.assign(str(key), str(bid))
+            if why is None:
+                took += 1
+            else:
+                refused.append(f"{key}: {why}")
+        if not took:
+            return _no("; ".join(refused) or "nothing to add")
+        said = "1 account added" if took == 1 else f"{took} accounts added"
+        if refused:
+            said += "; not " + "; ".join(refused)
+        return _ok(said)
+
+    def _place_pool(
+        self, key: str, doc: bins_mod.BinsDoc, now: float
+    ) -> tuple[str | None, str | None]:
+        """Where a flagged account would land in the standing bins: ``binner.place``
+        over the binned accounts' facts plus the newcomer's. Returns (bin id, note)."""
+        facts = self._bin_facts(doc, now)
+        prop = self._prop_store.current()
+        facts[key] = self._account_facts(key, prop, now)
+        return binner.place(doc.bins, facts, key)
+
+    def _pool_join_state(
+        self, key: str, doc: bins_mod.BinsDoc, now: float
+    ) -> dict[str, Any] | None:
+        """The pending-join reading for one flagged, unbinned account, proposing the
+        join if none is recorded yet -- the flag may predate the bins, or a join's bin
+        may have vanished -- so the engine can land it whichever page is open. A
+        placement with no feasible home comes back as a note in words, not a join."""
+        join = next((j for j in doc.joins if j[0] == key), None)
+        if join is None:
+            bid, note = self._place_pool(key, doc, now)
+            if bid is None:
+                return {"bin": None, "since": None, "note": note}
+            if self._bin_store.propose_join(key, bid, now) is not None:
+                return None
+            join = (key, bid, now)
+        b = doc.bins.get(join[1])
+        return {"bin": b.name if b else None, "since": join[2], "note": None}
+
+    def bins_pool(self, key: str, on: bool) -> dict[str, Any]:
+        """The "joins the rotation" flag, flipped from the account's own page. Ticking
+        it with bins standing places the account at once and records the pending join
+        the engine lands at the account's next flat moment -- that wait is the veto
+        window. Unticking is the veto itself and takes any pending join with it."""
+        key = str(key)
+        why = self._bin_store.set_pool(key, bool(on))
+        if why is not None:
+            return _no(why)
+        if not on:
+            return _ok("flag withdrawn — it stays out of the rotation")
+        doc = self._bin_store.current()
+        if not doc.bins:
+            return _ok("in the rotation pool — Set up bins… on the Rotation page pre-picks it")
+        if doc.bin_of(key) is not None:
+            return _ok("already in a bin — it is in the rotation by that fact")
+        state = self._pool_join_state(key, doc, time.time())
+        if state is None:
+            return _ok("flagged — the Rotation page says where it lands")
+        if state["bin"] is None:
+            return _ok(f"flagged — waiting: {state['note']}")
+        return _ok(
+            f"joins ‘{state['bin']}’ at its next flat moment — "
+            "Dismiss (here or on the Rotation page) keeps it out"
+        )
+
+    def bins_dismiss_join(self, key: str) -> dict[str, Any]:
+        """The veto: the pending join goes and the flag with it, so consent stays the
+        one source of truth and nothing re-proposes until the flag is ticked again."""
+        key = str(key)
+        self._bin_store.drop_join(key)
+        self._bin_store.set_pool(key, False)
+        return _ok("dismissed — its rotation flag is off again")
+
+    def bins_setup(self, keys: list[str]) -> dict[str, Any]:
+        """Bins from nothing: the chosen accounts are laid out by the binner's own
+        math (K derived from the count, a conservative bin for phase-2/funded, firm
+        anti-affinity, values balanced) and the bins are created and filled in one
+        gesture. Only from a clean slate -- with bins standing, Recompute is the
+        arranger -- and inert until a bin is activated, so there is nothing to undo
+        that a Delete or Unbin cannot."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        if doc.bins:
+            return _no("bins already exist — Recompute rearranges them; this starts from none")
+        chosen = list(dict.fromkeys(str(k).strip() for k in keys if str(k).strip()))
+        if not chosen:
+            return _no("pick at least one account")
+        prop = self._prop_store.current()
+        now = time.time()
+        facts = {k: self._account_facts(k, prop, now) for k in chosen}
+        layout = binner.bootstrap(facts)
+        letters = "ABCDEFGH"
+        n_cons = sum(1 for posture, _ in layout.groups if posture == "conservative")
+        normal_i = cons_i = created = placed = 0
+        for posture, members in layout.groups:
+            if posture == "conservative":
+                name = "Conservative" if n_cons == 1 else f"Conservative {letters[cons_i]}"
+                cons_i += 1
+            else:
+                name = f"Bin {letters[normal_i]}"
+                normal_i += 1
+            bid, why = self._bin_store.create(name)
+            if why is not None or bid is None:
+                return _no(why or "could not create a bin")
+            created += 1
+            if posture == "conservative":
+                self._bin_store.set_posture(bid, "conservative")
+            for key in members:
+                if self._bin_store.assign(key, bid) is None:
+                    placed += 1
+        said = (
+            f"{created} bin{'' if created == 1 else 's'} created, "
+            f"{placed} account{'' if placed == 1 else 's'} placed — "
+            "review, adjust, then activate the first bin"
+        )
+        if layout.notes:
+            said += ". " + "; ".join(layout.notes)
+        return _ok(said)
+
+    def bins_period(self, days_text: str) -> dict[str, Any]:
+        said = str(days_text or "").strip()
+        if not said.isdigit():
+            return _no(f"{said!r} is not a whole number of days")
+        why = self._bin_store.set_period(int(said))
+        return _no(why) if why else _ok(f"period set to {said} days")
+
+    def bins_stop(self) -> dict[str, Any]:
+        why = self._bin_store.deactivate()
+        if why is not None:
+            return _no(why)
+        return _ok("rotation stopped — every slave trades by its own settings")
+
+    def bins_activate(self, bid: str, anyway: bool = False) -> dict[str, Any]:
+        """The handover: strict no-overlap. The outgoing bin's visible book must be flat
+        -- its copies were winding down under the resting gate -- and any member whose
+        book cannot be read right now is said out loud rather than assumed flat. After a
+        stop, the cooldown gates it further: going early returns ``confirm`` for the
+        page's explicit are-you-sure, and only ``anyway`` passes the gate."""
+        doc = self._bin_store.current()
+        b = doc.bins.get(str(bid))
+        if b is None:
+            return _no("that bin is gone")
+        rot = doc.rotation
+        if rot.active == str(bid) and not rot.retired:
+            return _no(f"{b.name} is already live")
+        if rot.retired and rot.eligible_at is not None and not anyway:
+            left = rot.eligible_at - time.time()
+            if left > 0:
+                out_name = doc.bins[rot.active].name if rot.active in doc.bins else "the bin"
+                fell = f" at {rot.retired_pl:+.1%}" if rot.retired_pl is not None else ""
+                hours = f"{left / 3600.0:.0f} h" if left >= 3600 else f"{left / 60.0:.0f} min"
+                n = len(b.members)
+                return {
+                    "ok": False,
+                    "confirm": (
+                        f"{out_name} stopped{fell}. {b.name} becomes eligible in {hours}. "
+                        f"Trading it now exposes {n} fresh account{'' if n == 1 else 's'} "
+                        f"to the same week. Activate anyway?"
+                    ),
+                }
+        dormant = self._engine.dormant_accounts()
+        if rot.active is not None and rot.active in doc.bins:
+            out = doc.bins[rot.active]
+            held, unknown = self._bin_open_count(out, dormant)
+            if held:
+                return _no(
+                    f"{out.name} still holds {held} open trade(s) or order(s); "
+                    "the wheel waits for a flat book"
+                )
+            if unknown:
+                return _no(
+                    f"cannot read the book of {', '.join(unknown)} in {out.name}; "
+                    "connect it (or unbin it) before handing over"
+                )
+        asleep = [k for k in b.members if k in dormant]
+        if asleep:
+            # Phase 5's two-phase handover: the bin's terminals are closed, so they
+            # are started first -- the wheel rests meanwhile -- and the engine flips
+            # the bin live with fresh anchors when they connect (or at the deadline,
+            # with whoever did; the rest are named and anchored on first sight).
+            why = self._bin_store.begin_wake(str(bid), time.time() + _WAKE_GRACE_S)
+            if why is not None:
+                return _no(why)
+            n = len(asleep)
+            return _ok(
+                f"{b.name} is waking: {n} terminal{'' if n == 1 else 's'} starting. "
+                f"It goes live when they connect (up to ~{int(_WAKE_GRACE_S // 60)} min); "
+                "the wheel rests meanwhile"
+            )
+        equity: dict[str, float] = {}
+        for key in b.members:
+            view = self._view_of_account(key)
+            if view is not None and view.snapshot is not None and view.snapshot.equity is not None:
+                equity[key] = view.snapshot.equity
+        why = self._bin_store.activate(str(bid), equity, time.time())
+        if why is not None:
+            return _no(why)
+        n = len(b.members)
+        return _ok(
+            f"bin {b.name} is live: {n} account{'' if n == 1 else 's'} trading, the rest resting"
+        )
+
+    def bins_wake(self, bid: str) -> dict[str, Any]:
+        """Hold one resting bin awake by hand: its terminals start now -- for checking
+        logins or eyeballing an account mid-rest -- and stay up until the next
+        handover, when every hold clears and the bin goes back to sleep."""
+        doc = self._bin_store.current()
+        b = doc.bins.get(str(bid))
+        if b is None:
+            return _no("that bin is gone")
+        if doc.rotation.active == str(bid) and not doc.rotation.retired:
+            return _no(f"{b.name} is live; its terminals already run")
+        why = self._bin_store.hold(str(bid))
+        if why is not None:
+            return _no(why)
+        return _ok(
+            f"{b.name} is waking: its terminals start now and stay up until the next handover"
+        )
+
+    def bins_dismiss(self) -> dict[str, Any]:
+        self._bin_store.drop_proposal()
+        return _ok("proposal dismissed")
+
+    def bins_set_breakers(
+        self, stop_text: str, cooldown_text: str, dormancy: bool = True
+    ) -> dict[str, Any]:
+        """The breaker dialog's save: the period stop percent (0 switches it off),
+        the cooldown days the next activation stays gated after a stop, and whether a
+        resting bin's terminals are closed (dormancy)."""
+        stop_said = str(stop_text or "").replace("%", "").replace(",", ".").strip()
+        try:
+            stop = float(stop_said) if stop_said else 0.0
+        except ValueError:
+            return _no(f"{stop_said!r} is not a number")
+        rest_said = str(cooldown_text or "").strip()
+        if not rest_said.isdigit():
+            return _no(f"{rest_said!r} is not a whole number of days")
+        why = self._bin_store.set_breakers(stop, int(rest_said), bool(dormancy))
+        if why is not None:
+            return _no(why)
+        bits = []
+        bits.append(
+            f"period stop at −{stop:g}%, cooldown {rest_said} day(s)"
+            if stop > 0
+            else "period stop off — bins retire only by your hand"
+        )
+        bits.append("resting bins close their terminals" if dormancy else "terminals stay running")
+        return _ok("; ".join(bits))
+
+    def bins_recompute(self) -> dict[str, Any]:
+        """Run the rebinner and park its diff where every window sees it. Nothing moves
+        here: the proposal is applied only by the person's click, at a flat moment."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        if not doc.bins:
+            return _no("make bins first — the rebinner arranges, it does not invent bins")
+        facts = self._bin_facts(doc, time.time())
+        if not facts:
+            return _no("no account is binned yet; add accounts to the bins first")
+        got = binner.propose(doc.bins, facts)
+        if not got.moves and not got.notes:
+            self._bin_store.drop_proposal()
+            return _ok("the bins already satisfy every rule; nothing to move")
+        self._bin_store.save_proposal(
+            {
+                "computed_at": time.time(),
+                "moves": [
+                    {"key": m.key, "from": m.from_bin, "to": m.to_bin, "why": m.why}
+                    for m in got.moves
+                ],
+                "notes": list(got.notes),
+                "before": got.score_before,
+                "after": got.score_after,
+            }
+        )
+        if got.moves:
+            n = len(got.moves)
+            return _ok(
+                f"{n} move{'' if n == 1 else 's'} proposed — review below, apply at a flat moment"
+            )
+        return _ok("nothing to move, but note: " + "; ".join(got.notes))
+
+    def bins_apply(self) -> dict[str, Any]:
+        """Apply the pending proposal. The standing rule -- computed any time, applied
+        only at a flat boundary -- is enforced exactly where it matters: a proposal
+        touching the live bin waits for that bin's visible book to be flat."""
+        doc = self._bin_store.current()
+        held = doc.proposal
+        if held is None:
+            return _no("no proposal is pending; recompute first")
+        moves_raw = held.get("moves")
+        moves: list[tuple[str, str, str]] = []
+        touches_live = False
+        if isinstance(moves_raw, list):
+            for m in moves_raw:
+                if not isinstance(m, dict):
+                    continue
+                mk, frm, to = m.get("key"), m.get("from"), m.get("to")
+                if isinstance(mk, str) and isinstance(frm, str) and isinstance(to, str):
+                    moves.append((mk, frm, to))
+                    if doc.rotation.active is not None and doc.rotation.active in (frm, to):
+                        touches_live = True
+        if not moves:
+            self._bin_store.drop_proposal()
+            return _ok("the proposal held no moves; cleared")
+        active = doc.rotation.active
+        if touches_live and active is not None and active in doc.bins:
+            live = doc.bins[active]
+            held_n, unknown = self._bin_open_count(live, self._engine.dormant_accounts())
+            if held_n:
+                return _no(
+                    f"the proposal touches the live bin and {live.name} still holds "
+                    f"{held_n} open trade(s) or order(s); apply at a flat moment"
+                )
+            if unknown:
+                return _no(
+                    f"the proposal touches the live bin and the book of "
+                    f"{', '.join(unknown)} cannot be read; connect it first"
+                )
+        applied, stale = self._bin_store.apply_moves(moves)
+        said = f"{applied} move{'' if applied == 1 else 's'} applied"
+        if stale:
+            said += f"; {stale} skipped as stale (the fleet moved since) — recompute to re-check"
+        return _ok(said)
 
     # --- the news page ----------------------------------------------------------------------
     # The calendar as the feed says it, and against each release what the news rules will
@@ -2371,7 +3154,7 @@ class DesktopApi:
             if key is None or key in seen:
                 continue
             seen.add(key)
-            guards = self._guards_doc.for_account(self._rules_key(key))
+            guards = self._guards_doc.for_account(key)
             if not guards.enabled:
                 continue
             for r in guards.rules:

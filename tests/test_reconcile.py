@@ -3202,3 +3202,154 @@ def test_a_paused_slave_still_moves_and_cancels_its_resting_orders() -> None:
     cancelled = reconcile_slave_orders([], [], [copied_order()], cfg)
     assert [a.kind for a in cancelled] == [ActionKind.CANCEL]
     assert cancelled[0].executable
+
+
+# --- a resting bin --------------------------------------------------------------------------
+# The bin rotation's gate has exactly a pause's reach: a resting bin's slave takes no new
+# trades, and everything it already holds goes on being managed -- which is what makes a bin
+# handover safe over a winding-down book.
+
+
+def test_a_resting_slave_declines_a_new_position() -> None:
+    action = reconcile_slave([pos()], [], slave(), resting=True)[0]
+    assert action.kind is ActionKind.OPEN
+    assert action.skip_reason is SkipReason.BIN_RESTS
+
+
+def test_a_resting_slave_declines_a_new_resting_order() -> None:
+    action = reconcile_slave_orders([order()], [], [], slave(copy_pending=True), resting=True)[0]
+    assert action.kind is ActionKind.PLACE
+    assert action.skip_reason is SkipReason.BIN_RESTS
+
+
+def test_a_resting_slave_still_manages_what_it_holds() -> None:
+    closed = reconcile_slave([], [copied(ticket=7)], slave(), resting=True)
+    assert [(a.kind, a.executable) for a in closed] == [(ActionKind.CLOSE, True)]
+    moved = reconcile_slave([pos(sl=1.08300)], [copied(sl=1.08000)], slave(), resting=True)
+    assert [(a.kind, a.executable) for a in moved] == [(ActionKind.MODIFY_SLTP, True)]
+    pending_cfg = slave(copy_pending=True)
+    cancelled = reconcile_slave_orders([], [], [copied_order()], pending_cfg, resting=True)
+    assert [a.kind for a in cancelled] == [ActionKind.CANCEL]
+
+
+def test_a_pause_outranks_the_bin_in_the_report() -> None:
+    # Both hold; the pause is the person's own hand on this slave, the sharper thing to say.
+    action = reconcile_slave([pos()], [], slave(paused=True), resting=True)[0]
+    assert action.skip_reason is SkipReason.PAUSED
+
+
+# --- the bin circuit breaker ----------------------------------------------------------------
+
+
+def test_the_bin_stop_trips_off_the_anchors_and_rests_the_wheel(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    bins.assign(key, bid)
+    bins.activate(bid, {key: 10_000.0}, now=time.time())
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        balance=10_000.0,
+        equity=9_600.0,
+    )
+    with engine._lock:
+        engine._bin_breaker(time.time())
+    doc = bins.current()
+    assert doc.rotation.retired
+    assert doc.rotation.retired_pl is not None and doc.rotation.retired_pl <= -0.03
+    assert doc.resting(key), "the stopped bin's own accounts rest too"
+    with engine._lock:  # the next tick finds it already retired and leaves it be
+        engine._bin_breaker(time.time())
+    assert bins.current().rotation.retired
+
+
+def test_a_shallower_dip_does_not_trip_the_stop(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    bins.assign(key, bid)
+    bins.activate(bid, {key: 10_000.0}, now=time.time())
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        balance=10_000.0,
+        equity=9_800.0,
+    )
+    with engine._lock:
+        engine._bin_breaker(time.time())
+    assert not bins.current().rotation.retired
+
+
+# --- pending joins land at flat moments ------------------------------------------------------
+
+
+def test_a_pending_join_lands_when_flat_and_waits_while_not(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    assert bins.set_pool(key, True) is None
+    long_ago = time.time() - 3600.0
+    assert bins.propose_join(key, bid, long_ago) is None
+    # The slave holds a position: the join waits for its flat moment.
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(pos(),),
+        pending_orders=(),
+    )
+    with engine._lock:
+        engine._apply_joins(bins.current())
+    assert bins.current().bin_of(key) is None, "open copies: not flat, not landed"
+    # Flat now, the veto window long past: it lands, and the pending entry goes.
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+    )
+    with engine._lock:
+        engine._apply_joins(bins.current())
+    doc = bins.current()
+    found = doc.bin_of(key)
+    assert found is not None and found[0] == bid
+    assert doc.joins == ()
+
+
+def test_the_veto_window_holds_a_fresh_join_back(engine: Engine) -> None:
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    bid, _ = bins.create("A")
+    assert bid is not None
+    key = "1001@Firm-A"
+    assert bins.set_pool(key, True) is None
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+    )
+    assert bins.propose_join(key, bid, time.time()) is None
+    with engine._lock:
+        engine._apply_joins(bins.current())
+    assert bins.current().bin_of(key) is None, "inside the grace, the veto window stands"

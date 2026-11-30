@@ -18,6 +18,119 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.0",
+        "2026-11-30",
+        (
+            "The copier now remembers when a trade last filled on each account, and says"
+            " so where it matters for a prop firm's 30-day inactivity rule. A card whose"
+            " account has gone three weeks without a fill wears an amber IDLE pill (red"
+            " near the deadline), the Prop accounts page shows each account's"
+            " clock, and at startup a toast names any account idle 24 days or more. Only a"
+            " real fill resets the clock — a pending order that merely rests does not —"
+            " so the count is never friendlier than the firm's.",
+            "The inactivity clock now reads the terminal's own trade history, once a"
+            " day: a trade placed by hand resets the firm's clock, so it resets this"
+            " one too. Each connected terminal checks its last 30 days of fills on"
+            " login and daily after; a terminal the rotation keeps closed is quietly"
+            " started once a day, read, and put back down. History only ever makes the"
+            " clock fresher, never idler — a failed read changes nothing.",
+            "A prop account is a declaration on the account itself, not a thing to"
+            " manage. On a terminal's Account tab, slide “Prop account” on and the"
+            " details open right there: the company (the rotation keeps same-firm"
+            " accounts apart by your word first, parsing the server name only when it"
+            " is blank), the phase — 1 to 3, or funded, always your word, never guessed"
+            " — the challenge fee, and, when the firm closed an old login and issued"
+            " this one, the login it carries on from. Saving with a predecessor picked"
+            " copies its guard rules and initial balance onto the new login once — the"
+            " rules are the account's own from then on, no chain to read through — and"
+            " can bring the old terminal's settings along too. The Prop accounts page"
+            " is a read-only roll-up by company: each account's phase, fee, idle clock"
+            " and bin, closed logins trailing their successor after an arrow.",
+            "Bin rotation, the manual half. The new Rotation page groups slave accounts"
+            " into bins and makes one bin live at a time: a resting bin's accounts take no"
+            " new trades — copies they hold stay managed to their natural close, so a"
+            " handover can never orphan anything — and the wheel turning is what keeps"
+            " every inactivity clock reset, with no heartbeat trades. Activating is always"
+            " your click: the handover waits for the outgoing bin's book to be flat and"
+            " says so when it is not. Accounts in no bin, and everything while no bin is"
+            " live, trade exactly as before. Bins reach every profile, like guards.",
+            "The rotation also advises. Recompute bins weighs each account — what the"
+            " challenge cost, its phase, its firm, its daily-loss limit, how deep in"
+            " drawdown it sits — and proposes the quietest set of moves that keeps"
+            " phase-2 and funded accounts in the conservative bin, same-firm accounts"
+            " apart (a firm outgrowing the bins is allowed and said out loud), and the"
+            " bins' values even. A settled fleet proposes nothing: every move has to earn"
+            " its place, and accounts with open trades never move. The proposal is a diff"
+            " you apply or dismiss — applying waits for the live bin's book to be flat —"
+            " and the page says which bin trades next (most idle first) and flags any"
+            " account that would cross ~25 idle days before its turn.",
+            "The rotation wears a circuit breaker. When the live bin's combined equity"
+            " falls a set percent (default 3) below where it started the period, the bin"
+            " stops by itself: its copies are closed, the whole wheel rests, and the"
+            " Rotation page says so in red. Activating the next bin then waits out a"
+            " cooldown (default a day) — the loss happened to the trader, not the bin, so"
+            " handing a fresh set of accounts to the same week takes an explicit"
+            " are-you-sure. Both knobs live behind the Stop button on the Rotation page;"
+            " 0 switches the stop off, and activation itself stays your click, always.",
+            "A resting bin keeps no terminals running. Once a resting account's book is"
+            " flat there is nothing to manage, so its terminal is closed — fifteen"
+            " accounts no longer means fifteen MT5 windows eating memory for one bin's"
+            " trading — and the app starts faster too, spawning only the live bin and"
+            " unbinned accounts. Role, settings and ownership all stay. Activating a"
+            " sleeping bin starts its terminals first and goes live when they connect"
+            " (a minute or two, with fresh equity anchors; a terminal that will not"
+            " connect is named and joins when it does), and a Wake button starts a"
+            " resting bin's terminals any time — to check a login mid-rest — until the"
+            " next handover. The checkbox lives in the circuit-breaker dialog; off"
+            " keeps every terminal always-on, exactly as before.",
+            "The rotation sets itself up from nothing. With no bins yet, Set up bins…"
+            " lists every account the copier knows, all ticked — untick any that should"
+            " keep trading on every signal — and lays the rest out by the binner's own"
+            " math: the bin count derived from the fleet, phase-2 and funded accounts"
+            " in a conservative bin of their own, same-firm accounts kept apart, values"
+            " balanced. Phase and challenge cost are read from each account's own prop"
+            " details, so filling those in first makes the grouping accurate, and the result is"
+            " ordinary bins: rename, rearrange or delete anything, and nothing trades"
+            " until you activate one.",
+            "A terminal's page grew an Account tab: everything the account itself"
+            " carries, set in one place. Rename the account, slide the prop switch on"
+            " and fill in the company, phase, fee and the login it carries on from —"
+            " the details save together, no modal — edit its guard rules in the"
+            " same table the Guards page shows, and flag it as joining the rotation, all"
+            " without leaving the page. The initial balance sits once on"
+            " the page: one value the guard rules measure from. The designation is"
+            " yours, never guessed: live"
+            " and demo say nothing about prop-ness, because demo evaluations are props"
+            " too — and switching it off keeps the details, ignored, until an explicit"
+            " Forget. The Guards, Prop accounts and Rotation pages stay as the across-"
+            "accounts views of the same facts, and the rotation flag is what Set up"
+            " bins… pre-picks.",
+            "With bins standing, the rotation flag now does the binning itself. Ticking"
+            " “joins the rotation” on an account's page places it — the lightest fitting"
+            " bin of its posture, same-firm accounts kept apart — and the join lands by"
+            " itself at the account's next flat moment, after a one-minute window to"
+            " change your mind. The Rotation page's new Joining card (and the account's"
+            " own page) shows every pending join; Dismiss is the veto and unticks the"
+            " flag, so nothing nags. A phase-2 account with no conservative bin to go to"
+            " waits and says why instead of being forced, and joins by itself the moment"
+            " a fitting bin exists. Moves between standing bins stay a proposal you"
+            " apply, and activating a bin stays your click, always.",
+            "A terminal deleted from the machine no longer haunts DETECTED. When a sweep"
+            " finds its data folder gone from the MetaQuotes root — not merely its exe,"
+            " which is the look of a mid-upgrade and still keeps the entry — an unassigned"
+            " card for it is dropped, at startup, on Rescan and on the periodic sweep,"
+            " and the Rescan toast counts it among the removed. Its account's settings"
+            " stay in the machine-wide memory, so a reinstall comes back tuned. A terminal"
+            " with a role is never swept away: its card keeps reporting the problem until"
+            " you unassign it.",
+            "The Hidden list keeps its shape however long an entry's name runs. A folded"
+            " cTrader account's name carries broker, kind and login, and used to push the"
+            " row's account and its Unhide link out past the list's edge; a long name now"
+            " trims with an ellipsis instead — the account column gives way first, since it"
+            " repeats the login — and hovering a trimmed name or account shows it in full.",
+        ),
+    ),
+    (
         "0.1.11",
         "2026-11-28",
         (

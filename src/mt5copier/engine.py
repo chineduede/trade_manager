@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import ownership, role_actions
+from .bins import BinsDoc, BinStore
 from .breakeven import (
     breakeven_level,
     buffer_distance,
@@ -68,7 +69,6 @@ from .paths import (
     mapping_db_path,
     virtual_book_path,
 )
-from .prop_accounts import PropStore
 from .protocol import (
     ACCOUNT_TRADE_MODE_DEMO,
     COPIER_MAGIC,
@@ -130,6 +130,11 @@ grow this without limit over a long session."""
 _RESULT_HISTORY = 200
 
 _PENDING_CMD_TTL_S = 120.0
+
+_PEEK_PATIENCE_S = 180.0
+"""How long a history peek keeps a dormant terminal awake before giving up: enough
+for a cold MT5 start, a login and the worker's first history read, never so long
+that a wedged terminal spends the day running."""
 """How long the engine remembers which command_id it last sent for a key, so a stale answer
 can be recognised and refused. Comfortably longer than the ledger's in-flight timeout, since
 the whole point is to still know about a command the ledger has already given up on."""
@@ -342,15 +347,30 @@ class Engine:
         """Per terminal: the symbol list, catalog and configured pair a reading was made
         from, then the asserted and stripping decorations read -- any input changing is a
         recompute."""
-        self._props = PropStore(shared_db)
-        """The prop account containers: a linked account reads its rules under its
-        container's identity."""
+        self._bins = BinStore(shared_db)
+        """The slave bins and their rotation: a slave whose account sits in a resting
+        bin declines new trades pause-style (read per tick, stamp-cached)."""
+        self._bins_tick_at = 0.0
+        self._dormant_was: set[str] | None = None
+        """The terminal ids last found dormant; a change is what re-runs sync()."""
+        self._peek: dict[str, float] = {}
+        """Terminal ids briefly wanted awake to read their trade history (the
+        inactivity clock's daily backstop), each with its give-up deadline. A peeked
+        terminal is not dormant for as long as it is here; dropping it puts the
+        terminal back down on the next sync()."""
+        self._peek_tried: dict[str, float] = {}
+        """When each terminal was last peeked (this process): a terminal whose peek
+        timed out is not retried before tomorrow or a restart, whichever is first."""
+        self._peek_next_at = 0.0
+        self._last_equity: dict[str, tuple[float, float]] = {}
+        """Per account key, the last equity any snapshot reported and when (wall
+        clock): what the Rotation page shows for a dormant member, labeled as of its
+        last connection. In-memory only -- a fresh start simply does not know."""
         self._guards = GuardBook(
             guards if guards is not None else GuardsDoc(),
             shared_db,
             self._calendar,
             self._catalog,
-            self._props,
         )
         """Each account's prop-firm rules and how they stand."""
         self._verdicts: dict[str, Verdict] = {}
@@ -479,8 +499,16 @@ class Engine:
         an uninstalled terminal is shown in the UI but never connected to.
         """
         with self._lock:
+            bins_doc = self._bins.current()
             wanted: dict[str, TerminalConfig] = {}
             for tcfg in self._cfg.assigned():
+                if tcfg.role is Role.SLAVE and self._bin_dormant(tcfg.terminal_id, bins_doc):
+                    # Dormant (phase 5): resting in the rotation with a flat book, so
+                    # there is nothing to manage and nothing to copy. Not wanted means
+                    # the worker stops and the terminal closes per the close_terminals
+                    # setting; role, settings and ownership all stay -- this is the
+                    # engine's housekeeping, not the user's hide.
+                    continue
                 if not tcfg.is_ctrader and (
                     tcfg.exe_path is None or not Path(tcfg.exe_path).is_file()
                 ):
@@ -765,6 +793,7 @@ class Engine:
         """
         while not self._stop_drain.is_set():
             self._retry_refused_claims()
+            self._bins_housekeeping()
             try:
                 snap = self._out_q.get(timeout=0.2)
             except queue.Empty:
@@ -797,6 +826,10 @@ class Engine:
                         snap = replace(snap, error=current.error)
                 self._snapshots[snap.terminal_id] = snap
                 self._received_at[snap.terminal_id] = time.monotonic()
+                if snap.equity is not None and snap.login is not None:
+                    key = account_key(snap.login, snap.server)
+                    if key is not None:
+                        self._last_equity[key] = (snap.equity, time.time())
                 if snap.symbols is not None:
                     self._symbol_lists[snap.terminal_id] = snap.symbols
                 self._stats.on_state(snap.terminal_id, snap.state, now=time.monotonic())
@@ -804,7 +837,17 @@ class Engine:
                     # A slave switched under its role was just unassigned and its worker
                     # stopped: nothing further is filed for it this tick.
                     continue
-                self._guards.observe(account_key(snap.login, snap.server), snap, time.time())
+                akey = account_key(snap.login, snap.server)
+                self._guards.observe(akey, snap, time.time())
+                if (
+                    snap.trades_checked
+                    and akey is not None
+                    and self._guards.history_due(akey, now=time.time())
+                ):
+                    # The terminal's own ~30-day history is the authority on activity --
+                    # it sees manual trades too -- so once a day it corrects the
+                    # inactivity clock, forward only.
+                    self._guards.note_history(akey, snap.last_trade_at, now=time.time())
                 self._judge(snap)
                 self._reconcile(snap)
 
@@ -1734,6 +1777,7 @@ class Engine:
             self._arm_breakevens(links)
         self._news_guard(links, positions, orders, snap, dry)
         self._close_guard(links, snap, dry)
+        self._bin_breaker(time.time())
         try:
             actions = self._ledger.step(
                 positions,
@@ -2094,6 +2138,340 @@ class Engine:
         self._guard_close(tid, worst.master_ticket, ActionKind.CLOSE, note)
         if not dry and worst.slave_ticket is not None:
             self._guard_closed.setdefault(tid, set()).add(worst.slave_ticket)
+
+    def _slave_book_open(self, terminal_id: str) -> bool | None:
+        """Whether this slave's visible book holds anything: our believed copies and
+        orders, plus whatever its snapshot shows. None means it cannot be said -- no
+        snapshot, or an unreadable positions call. Pendings read as the flat check
+        reads them (None tolerated once positions are readable)."""
+        if self._ledger.believed(terminal_id) or self._ledger.believed_orders(terminal_id):
+            return True
+        snap = self._snapshots.get(terminal_id)
+        if snap is None:
+            return None
+        if snap.open_positions is not None:
+            if snap.open_positions:
+                return True
+        elif snap.positions is not None:
+            if snap.positions:
+                return True
+        else:
+            return None
+        return True if snap.pending_orders else False
+
+    def _bin_dormant(self, terminal_id: str, doc: BinsDoc) -> bool:
+        """Phase 5's one question: does this slave's terminal need to run at all?
+
+        Dormant is resting in the rotation with a flat book and no reason to be up: no
+        awake hold on its bin, no wake in flight for it. Flatness is trusted from the
+        record -- resting makes it monotonic, so an account seen flat (or believed
+        flat by the ledger across a restart, when no snapshot exists yet) stays flat
+        until it is woken. A *connected* worker whose book cannot be read is never
+        dormant: ignorance is not flatness. Caller holds the lock.
+        """
+        if not doc.dormancy:
+            return False
+        if terminal_id in self._peek:
+            # Briefly wanted awake to read its trade history; dormancy resumes the
+            # moment the peek is done or gives up.
+            return False
+        cfg = self._cfg.terminals.get(terminal_id)
+        if cfg is None or cfg.role is not Role.SLAVE or not cfg.enabled or cfg.hidden:
+            return False
+        key = self._account_of(terminal_id)
+        if key is None or not doc.resting(key):
+            return False
+        found = doc.bin_of(key)
+        if found is None:
+            return False
+        rot = doc.rotation
+        if found[0] in rot.holds or rot.waking == found[0]:
+            return False
+        open_ = self._slave_book_open(terminal_id)
+        if open_ is True:
+            return False
+        if open_ is None and self._snapshots.get(terminal_id) is not None:
+            return False
+        return True
+
+    _JOIN_GRACE_S = 60.0
+    """The veto window on a pending join: how long after it is proposed the engine
+    waits before landing it at the account's flat moment. Long enough to dismiss a
+    tick made in error, short enough that the flag feels like it did something."""
+
+    def _apply_joins(self, doc: BinsDoc) -> bool:
+        """Land any pending join whose veto window has passed and whose account's book
+        is flat right now: the flagged account slips into its bin without a click.
+        Flatness is read the handover's way -- ignorance is not flatness -- so a join
+        with open copies, or an unreadable book, simply waits for its flat moment.
+        The store re-validates inside the write, so a join overtaken by another window
+        is a quiet refusal. Returns whether any landed. Caller holds the lock."""
+        now = time.time()
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        landed = False
+        for key, _bid, since in doc.joins:
+            if now - since < self._JOIN_GRACE_S:
+                continue
+            tid = accounts.get(key)
+            if tid is None:
+                continue
+            if self._slave_book_open(tid) is not False:
+                continue
+            if self._bins.complete_join(key) is None:
+                landed = True
+        return landed
+
+    def _bins_housekeeping(self) -> None:
+        """The rotation's slow tick, piggybacked on the drain loop like the claims
+        retry: finish a wake in flight, land pending joins at their flat moments,
+        anchor live-bin members that connected late, and re-run sync() whenever the
+        dormant set changed -- the one seam that opens and closes terminals as the
+        wheel turns."""
+        if time.monotonic() < self._bins_tick_at:
+            return
+        self._bins_tick_at = time.monotonic() + 2.0
+        want_sync = False
+        with self._lock:
+            doc = self._bins.current()
+            if doc.rotation.waking is not None and self._finish_wake(doc):
+                doc = self._bins.current()
+            if doc.joins and self._apply_joins(doc):
+                doc = self._bins.current()
+            rot = doc.rotation
+            if rot.active is not None and not rot.retired and rot.waking is None:
+                self._late_anchors(doc)
+            dormant = {
+                tcfg.terminal_id
+                for tcfg in self._cfg.terminals.values()
+                if tcfg.role is Role.SLAVE and self._bin_dormant(tcfg.terminal_id, doc)
+            }
+            if dormant != self._dormant_was:
+                self._dormant_was = dormant
+                want_sync = True
+            if self._history_peeks(doc):
+                want_sync = True
+        if want_sync:
+            self.sync()
+
+    def _history_peeks(self, doc: BinsDoc) -> bool:
+        """The inactivity clock's backstop for terminals the rotation keeps closed:
+        once a day per account, briefly wake one dormant terminal so its worker can
+        read the real ~30-day trade history, then let dormancy take it back down.
+
+        One terminal at a time, never a hidden terminal (hide means not spawned at
+        all, the user's standing rule) and never an account another profile owns. A
+        peek that cannot deliver by its deadline is dropped and not retried before
+        tomorrow. Returns whether the wanted set changed, so the caller re-runs
+        sync(). Caller holds the lock.
+        """
+        now = time.time()
+        changed = False
+        for tid, deadline in list(self._peek.items()):
+            key = self._account_of(tid)
+            done = key is None or not self._guards.history_due(key, now=now)
+            if done or now >= deadline or tid not in self._cfg.terminals:
+                if not done and now >= deadline:
+                    cfg = self._cfg.terminals.get(tid)
+                    log.warning(
+                        "history peek of %s gave up (not read in %ds); next try tomorrow",
+                        cfg.label if cfg is not None else tid[:8],
+                        int(_PEEK_PATIENCE_S),
+                    )
+                del self._peek[tid]
+                changed = True
+        if self._peek or now < self._peek_next_at:
+            return changed
+        self._peek_next_at = now + 60.0
+        for cfg in self._cfg.slaves:
+            tid = cfg.terminal_id
+            if tid in self._workers or cfg.is_ctrader:
+                continue
+            if not self._bin_dormant(tid, doc):
+                # Only terminals this engine itself keeps closed: anything else that
+                # is down is sync()'s business (or the user's hide), not a peek's.
+                # Dormant means resting in the rotation, exactly the accounts whose
+                # inactivity clocks matter.
+                continue
+            key = self._account_of(tid)
+            if key is None or ownership.owned_elsewhere(key) is not None:
+                continue
+            if now - self._peek_tried.get(tid, 0.0) < 24 * 3600.0:
+                continue
+            if not self._guards.history_due(key, now=now):
+                continue
+            log.info("waking %s briefly to read its trade history (inactivity clock)", cfg.label)
+            self._peek[tid] = now + _PEEK_PATIENCE_S
+            self._peek_tried[tid] = now
+            return True
+        return changed
+
+    def _slave_fresh_equity(self, terminal_id: str) -> float | None:
+        """A connected, fresh slave's equity, or None. Caller holds the lock."""
+        snap = self._snapshots.get(terminal_id)
+        received = self._received_at.get(terminal_id)
+        fresh = (
+            received is not None and (time.monotonic() - received) <= self._cfg.heartbeat_timeout_s
+        )
+        if snap is None or not fresh or snap.state is not WorkerState.CONNECTED:
+            return None
+        return snap.equity
+
+    def _late_anchors(self, doc: BinsDoc) -> None:
+        """Anchor any live-bin member that connected after its activation: it joins
+        the breaker's aggregate on first sight instead of being silently excluded for
+        the period. Caller holds the lock."""
+        rot = doc.rotation
+        b = doc.bins.get(rot.active or "")
+        if b is None:
+            return
+        missing = set(b.members) - {k for k, _ in rot.start_equity}
+        if not missing:
+            return
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is None or key not in missing:
+                continue
+            equity = self._slave_fresh_equity(cfg.terminal_id)
+            if equity is not None:
+                self._bins.add_anchor(key, equity)
+
+    def _finish_wake(self, doc: BinsDoc) -> bool:
+        """The second half of a two-phase handover: the waking bin's terminals were
+        spawned (sync() wants them the moment the wake is written); here the bin flips
+        live once every member this engine can see is connected -- or the deadline
+        passed, when it goes live with whoever did and names the rest, each anchored
+        on first sight later. The outgoing book is re-checked at the flip: resting
+        held it flat, but a hand-made trade is the person's, and the flip simply waits
+        it out. Returns whether the flip happened. Caller holds the lock.
+        """
+        rot = doc.rotation
+        b = doc.bins.get(rot.waking or "")
+        if b is None:
+            return False
+        now = time.time()
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        equity: dict[str, float] = {}
+        missing: list[str] = []
+        for key in b.members:
+            tid = accounts.get(key)
+            got = self._slave_fresh_equity(tid) if tid is not None else None
+            if got is not None:
+                equity[key] = got
+            else:
+                missing.append(key)
+        if missing and (rot.wake_deadline is None or now < rot.wake_deadline):
+            return False
+        if rot.active is not None and rot.active != rot.waking:
+            out = doc.bins.get(rot.active)
+            if out is not None:
+                for key in out.members:
+                    tid = accounts.get(key)
+                    if tid is None:
+                        continue
+                    open_ = self._slave_book_open(tid)
+                    if open_ is True:
+                        return False
+                    if open_ is None and not self._bin_dormant(tid, doc):
+                        return False
+        why = self._bins.activate(rot.waking or "", equity, now)
+        if why is not None:
+            log.warning("could not finish waking bin %r: %s", b.name, why)
+            return False
+        if missing:
+            log.warning(
+                "bin %r is live without %s (not connected by the wake deadline); "
+                "each joins the trading and the breaker's aggregate when it connects",
+                b.name,
+                ", ".join(missing),
+            )
+        else:
+            log.info("bin %r is live: all %d member(s) connected", b.name, len(b.members))
+        return True
+
+    def dormant_accounts(self) -> set[str]:
+        """The accounts whose terminals this engine keeps closed right now (phase 5):
+        resting in the rotation with a flat book. The Rotation page's pill, and what
+        lets a flat check answer "dormant implies flat" instead of "unreadable"."""
+        with self._lock:
+            doc = self._bins.current()
+            out: set[str] = set()
+            for cfg in self._cfg.terminals.values():
+                if cfg.role is not Role.SLAVE:
+                    continue
+                if self._bin_dormant(cfg.terminal_id, doc):
+                    key = self._account_of(cfg.terminal_id)
+                    if key is not None:
+                        out.add(key)
+            return out
+
+    def last_equity(self, key: str) -> tuple[float, float] | None:
+        """The last equity any snapshot reported for this account, and when (wall
+        clock) -- what a dormant member shows, labeled as of its last connection."""
+        with self._lock:
+            return self._last_equity.get(key)
+
+    def _bin_breaker(self, now: float) -> None:
+        """The per-bin period stop, the circuit breaker's automatic half: when the live
+        bin's aggregate equity sits ``stop_pct`` below its activation anchors, the bin
+        retires -- its copies are flattened and the whole wheel rests -- and the next
+        activation starts out gated behind the cooldown. Retiring is the ONLY automatic
+        act; activating the next bin is always a person's click, early only past an
+        explicit confirm (the loss happened to the trader, not the bin).
+
+        The aggregate is read off this engine's own snapshots, summed over the anchored
+        members it can see; in the core model (one profile holds every slave) that is
+        the whole bin. Caller must hold the lock.
+        """
+        doc = self._bins.current()
+        rot = doc.rotation
+        if rot.active is None or rot.retired or doc.stop_pct <= 0 or not rot.start_equity:
+            return
+        b = doc.bins.get(rot.active)
+        if b is None:
+            return
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        start_sum = 0.0
+        now_sum = 0.0
+        for key, start in rot.start_equity:
+            tid = accounts.get(key)
+            snap = self._snapshots.get(tid) if tid is not None else None
+            if snap is None or snap.equity is None or start <= 0:
+                continue
+            start_sum += start
+            now_sum += snap.equity
+        if start_sum <= 0:
+            return
+        pl = (now_sum - start_sum) / start_sum
+        if pl > -doc.stop_pct / 100.0:
+            return
+        if self._bins.retire(pl, now, doc.cooldown_days * 86400.0) is not None:
+            return  # another window wrote the same trip first; its engine flattens too
+        said = f"bin {b.name} stopped at {pl:+.1%} for the period"
+        log.warning("%s; flattening its copies", said)
+        for key in b.members:
+            tid = accounts.get(key)
+            if tid is None:
+                continue
+            for copy in self._ledger.believed(tid):
+                if not copy.guard_close:
+                    note = GuardNote("Bin stop", "closed", said, "bin_stop")
+                    self._guard_close(tid, copy.master_ticket, ActionKind.CLOSE, note)
+            for order in self._ledger.believed_orders(tid):
+                if not order.guard_close:
+                    note = GuardNote("Bin stop", "cancelled", said, "bin_stop")
+                    self._guard_close(tid, order.master_ticket, ActionKind.CANCEL, note)
 
     def _guard_close(self, tid: str, ticket: int, kind: ActionKind, note: GuardNote) -> None:
         """Close or cancel one copy for a guard; the next diff derives it."""
@@ -3127,6 +3505,7 @@ class Engine:
         """
         timeout = self._cfg.heartbeat_timeout_s
         monotonic_now = time.monotonic()
+        bins_doc = self._bins.current()
         links: list[SlaveLink] = []
         for cfg in self._cfg.slaves:
             if not cfg.enabled or cfg.hidden:
@@ -3146,6 +3525,7 @@ class Engine:
                     connected=connected,
                     gate=self._gate(cfg.terminal_id, snap),
                     master_manages=self._cfg.manages(cfg),
+                    resting=bins_doc.resting(self._account_of(cfg.terminal_id)),
                 )
             )
         return links

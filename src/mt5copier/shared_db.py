@@ -57,6 +57,11 @@ GUARDS = "guards"
 """One stamp for the rules and the templates together: every save writes both."""
 GUARD_STATE = "guard_state"
 PROPS = "props"
+"""The retired prop containers' stamp. The rows stay for older app versions; nothing
+current writes them."""
+PROP_FACTS = "prop_facts"
+"""Each account's own prop facts (designation, company, phase, fee, predecessor) --
+see :mod:`mt5copier.prop_accounts`. Keyed by raw account key; replaced the containers."""
 POLICIES = "policies"
 """Each account's remembered trader-policy settings (:data:`mt5copier.config.POLICY_FIELDS`),
 keyed by account. Machine-wide on purpose: a profile owns terminals, never an account's
@@ -66,6 +71,10 @@ OWNERS = "owners"
 """Which profile owns each account -- see :mod:`mt5copier.ownership`. Persistent data, not
 a runtime lock: ownership survives the owning window closing, and every other profile sees
 the account read-only until the owner lets go. Born in the database too."""
+BINS = "bins"
+"""The slave bins and their rotation -- see :mod:`mt5copier.bins`. Machine-wide like the
+guards they sit beside: which bin is live is a fact about the fleet, not a profile. Born
+in the database."""
 
 _IMPORTED = "json_imported"
 """The ``meta`` store name whose presence says the one-time JSON import has run."""
@@ -78,7 +87,9 @@ _TABLES = frozenset(
         "guard_templates",
         "guard_state",
         "prop_containers",
+        "prop_facts",
         "account_owners",
+        "bins",
     }
 )
 
@@ -107,7 +118,9 @@ class SharedDb(SqliteStore):
         CREATE TABLE IF NOT EXISTS guard_templates(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS guard_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS prop_containers(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS prop_facts(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS account_owners(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bins(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     """
 
     @property

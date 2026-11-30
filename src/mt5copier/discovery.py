@@ -43,6 +43,14 @@ log = get_logger(__name__)
 # Common/, Community/ and Help/ are shared state, not terminals.
 _INSTANCE_DIR_RE = re.compile(r"^[0-9A-F]{32}$", re.IGNORECASE)
 
+
+def is_instance_id(terminal_id: str) -> bool:
+    """Whether this id names a real MT5 data folder, as opposed to the synthetic ids the
+    config also holds (``CTRADER:<account>``, ``PORTABLE:<dir>``), which have no folder
+    under the terminal root to check against."""
+    return bool(_INSTANCE_DIR_RE.match(terminal_id))
+
+
 _TERMINAL_EXE_NAMES = ("terminal64.exe", "terminal.exe")
 
 # Vendor boilerplate that appears anywhere in an install directory name.
