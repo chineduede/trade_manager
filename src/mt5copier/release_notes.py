@@ -58,6 +58,36 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " handing a fresh set of accounts to the same week takes an explicit"
             " are-you-sure. Both knobs live behind the Stop button on the Rotation page;"
             " 0 switches the stop off, and activation itself stays your click, always.",
+            "A resting bin keeps no terminals running. Once a resting account's book is"
+            " flat there is nothing to manage, so its terminal is closed — fifteen"
+            " accounts no longer means fifteen MT5 windows eating memory for one bin's"
+            " trading — and the app starts faster too, spawning only the live bin and"
+            " unbinned accounts. Role, settings and ownership all stay. Activating a"
+            " sleeping bin starts its terminals first and goes live when they connect"
+            " (a minute or two, with fresh equity anchors; a terminal that will not"
+            " connect is named and joins when it does), and a Wake button starts a"
+            " resting bin's terminals any time — to check a login mid-rest — until the"
+            " next handover. The checkbox lives in the circuit-breaker dialog; off"
+            " keeps every terminal always-on, exactly as before.",
+            "The rotation sets itself up from nothing. With no bins yet, Set up bins…"
+            " lists every account the copier knows, all ticked — untick any that should"
+            " keep trading on every signal — and lays the rest out by the binner's own"
+            " math: the bin count derived from the fleet, phase-2 and funded accounts"
+            " in a conservative bin of their own, same-firm accounts kept apart, values"
+            " balanced. Phase and challenge cost are read from the Prop accounts page,"
+            " so filling those in first makes the grouping accurate, and the result is"
+            " ordinary bins: rename, rearrange or delete anything, and nothing trades"
+            " until you activate one.",
+            "A terminal's page grew an Account tab: everything the account itself"
+            " carries, set in one place. Rename the account, designate it a prop — a new"
+            " chain, or the next stage of an existing one, which hands it the chain's"
+            " guard rules and initial balance on the spot — edit its guard rules in the"
+            " same table the Guards page shows, and flag it as joining the rotation, all"
+            " without leaving the page. The designation is yours, never guessed: live"
+            " and demo say nothing about prop-ness, because demo evaluations are props"
+            " too. The Guards, Prop accounts and Rotation pages stay as the across-"
+            "accounts views of the same facts, and the rotation flag is what Set up"
+            " bins… pre-picks.",
         ),
     ),
     (

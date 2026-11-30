@@ -42,6 +42,7 @@ from ..config import (
     NoStopPolicy,
     Role,
     SizingMode,
+    TerminalClosing,
     TerminalConfig,
     account_key,
     record_login,
@@ -138,6 +139,10 @@ IDLE_RED_DAYS = 27
 
 IDLE_WARN_DAYS = 24
 """Days without a fill at which the startup warning names the account out loud."""
+
+_WAKE_GRACE_S = 120.0
+"""How long a two-phase activation waits for a waking bin's terminals before going
+live with whoever connected; a straggler is named and anchored on first sight."""
 
 _ORDER_TYPES: dict[tuple[str, str], OrderType] = {
     ("buy", "limit"): OrderType.BUY_LIMIT,
@@ -2124,6 +2129,75 @@ class DesktopApi:
         """The friendly name when one is kept, else the key itself (``login@server``)."""
         return self._cfg.account_names.get(key) or key
 
+    def account_hub_state(self, tid: str) -> dict[str, Any]:
+        """Everything the terminal detail page's Account tab redraws from: the account's
+        identity and friendly name, its prop designation, its guard rules (the Guards
+        page's own reading, embedded whole) and its place in the rotation -- one call per
+        poll, so everything the account itself carries is set from the one page. The
+        Guards, Prop and Rotation pages stay the fleet-wide ledgers of the same facts."""
+        self._refresh_shared()
+        tcfg = self._cfg.terminals.get(str(tid))
+        if tcfg is None:
+            return _no("that terminal is gone; rescan")
+        tid = tcfg.terminal_id
+        name = self._cfg.display_name(tid)
+        key = account_key(tcfg.last_login, tcfg.last_server)
+        if key is None:
+            return {"ok": True, "name": name, "key": None}
+        guards: dict[str, Any] | None = self.guards_state(tid)
+        if guards is not None and guards.get("selected") != tid:
+            # The guards reading could not key rules to this terminal and fell back to
+            # another chip: better no editor here than someone else's rules.
+            guards = None
+        prop_doc = self._prop_store.current()
+        found = prop_doc.container_of(key)
+        linked = None
+        if found is not None:
+            cid, c = found
+            linked = {
+                "cid": cid,
+                "name": c.name,
+                "stage": c.stages.index(key) + 1,
+                "stages": len(c.stages),
+                "current": c.current == key,
+                "feePaid": c.fee_paid,
+                "minDays": c.min_days,
+                "deadline": c.deadline,
+            }
+        chains = [
+            {
+                "cid": cid,
+                "name": c.name,
+                "stages": len(c.stages),
+                "currentName": self._account_name(c.current) if c.current else None,
+            }
+            for cid, c in sorted(prop_doc.containers.items(), key=lambda kv: kv[1].name.casefold())
+        ]
+        bins_doc = self._bin_store.current()
+        held = bins_doc.bin_of(key)
+        bin_row = None
+        if held is not None:
+            bid, b = held
+            bin_row = {
+                "name": b.name,
+                "live": bins_doc.rotation.active == bid and not bins_doc.rotation.retired,
+                "resting": bins_doc.resting(key),
+            }
+        return {
+            "ok": True,
+            "name": name,
+            "key": key,
+            "accountName": self._cfg.account_names.get(key),
+            "ownedBy": ownership.owned_elsewhere(key),
+            "prop": {"linked": linked, "chains": chains},
+            "rotation": {
+                "bin": bin_row,
+                "pool": key in bins_doc.pool,
+                "rotationOn": bins_doc.rotation.active is not None,
+            },
+            "guards": guards,
+        }
+
     def prop_state(self) -> dict[str, Any]:
         """Everything the Prop accounts page redraws from: each container with its chain,
         its rules as guards.json holds them under the container's identity, and the
@@ -2424,13 +2498,17 @@ class DesktopApi:
 
     # --- the rotation page ------------------------------------------------------------------
 
-    def _bin_open_count(self, b: bins_mod.Bin) -> tuple[int, list[str]]:
+    def _bin_open_count(self, b: bins_mod.Bin, dormant: set[str]) -> tuple[int, list[str]]:
         """What the flat check can see on a bin's members: open positions plus resting
         orders across every member with a readable book, and the members whose book is
-        not readable right now (no connected terminal, or a failed read)."""
+        not readable right now (no connected terminal, or a failed read). A dormant
+        member answers from the record instead: its terminal is closed *because* it
+        was seen flat, and resting keeps flatness monotonic."""
         total = 0
         unknown: list[str] = []
         for key in b.members:
+            if key in dormant:
+                continue
             view = self._view_of_account(key)
             snap = view.snapshot if view is not None else None
             if snap is None:
@@ -2455,55 +2533,60 @@ class DesktopApi:
         facts: dict[str, binner.AccountFacts] = {}
         for b in doc.bins.values():
             for key in b.members:
-                found = prop.container_of(key)
-                stage = 1
-                fee: float | None = None
-                if found is not None:
-                    _, c = found
-                    stage = c.stages.index(key) + 1
-                    fee = c.fee_paid
-                guards = self._guards_doc.for_account(prop.rules_key(key))
-                initial = guards.initial_balance
-                risk_limit: float | None = None
-                for rule in guards.rules:
-                    if rule.type != "daily_loss" or not rule.enabled:
-                        continue
-                    params, problems = rule.resolved()
-                    limit = params.get("limit")
-                    if problems or not isinstance(limit, int | float):
-                        continue
-                    pct: float | None = None
-                    if params.get("unit") == "percent":
-                        pct = float(limit)
-                    elif initial:
-                        pct = float(limit) / initial * 100.0
-                    if pct is not None and (risk_limit is None or pct < risk_limit):
-                        risk_limit = pct
-                view = self._view_of_account(key)
-                snap = view.snapshot if view is not None else None
-                equity = snap.equity if snap is not None else None
-                fragility = 0.0
-                if equity is not None and initial:
-                    fragility = min(1.0, max(0.0, (initial - equity) / initial))
-                pinned = False
-                if snap is not None:
-                    if snap.open_positions is not None:
-                        pinned = bool(snap.open_positions)
-                    elif snap.positions is not None:
-                        pinned = snap.positions > 0
-                server = key.split("@", 1)[1] if "@" in key else ""
-                firm = server.split("-")[0].split(".")[0].casefold()
-                facts[key] = binner.AccountFacts(
-                    key=key,
-                    firm=firm,
-                    stage=stage,
-                    value=(fee if fee else 100.0) * binner.stage_mult(stage),
-                    risk_limit=risk_limit,
-                    fragility=fragility,
-                    days_idle=self._idle_of(key, now)[0],
-                    pinned=pinned,
-                )
+                facts[key] = self._account_facts(key, prop, now)
         return facts
+
+    def _account_facts(self, key: str, prop: Any, now: float) -> binner.AccountFacts:
+        """One account's :class:`~mt5copier.binner.AccountFacts`, assembled from the
+        stores -- the rebinner's and the setup flow's shared reading."""
+        found = prop.container_of(key)
+        stage = 1
+        fee: float | None = None
+        if found is not None:
+            _, c = found
+            stage = c.stages.index(key) + 1
+            fee = c.fee_paid
+        guards = self._guards_doc.for_account(prop.rules_key(key))
+        initial = guards.initial_balance
+        risk_limit: float | None = None
+        for rule in guards.rules:
+            if rule.type != "daily_loss" or not rule.enabled:
+                continue
+            params, problems = rule.resolved()
+            limit = params.get("limit")
+            if problems or not isinstance(limit, int | float):
+                continue
+            pct: float | None = None
+            if params.get("unit") == "percent":
+                pct = float(limit)
+            elif initial:
+                pct = float(limit) / initial * 100.0
+            if pct is not None and (risk_limit is None or pct < risk_limit):
+                risk_limit = pct
+        view = self._view_of_account(key)
+        snap = view.snapshot if view is not None else None
+        equity = snap.equity if snap is not None else None
+        fragility = 0.0
+        if equity is not None and initial:
+            fragility = min(1.0, max(0.0, (initial - equity) / initial))
+        pinned = False
+        if snap is not None:
+            if snap.open_positions is not None:
+                pinned = bool(snap.open_positions)
+            elif snap.positions is not None:
+                pinned = snap.positions > 0
+        server = key.split("@", 1)[1] if "@" in key else ""
+        firm = server.split("-")[0].split(".")[0].casefold()
+        return binner.AccountFacts(
+            key=key,
+            firm=firm,
+            stage=stage,
+            value=(fee if fee else 100.0) * binner.stage_mult(stage),
+            risk_limit=risk_limit,
+            fragility=fragility,
+            days_idle=self._idle_of(key, now)[0],
+            pinned=pinned,
+        )
 
     def bins_state(self) -> dict[str, Any]:
         """Everything the Rotation page redraws from, in one call per poll."""
@@ -2512,6 +2595,7 @@ class DesktopApi:
         now = time.time()
         rot = doc.rotation
         anchors = dict(rot.start_equity)
+        dormant = self._engine.dormant_accounts()
         binned = {k for b in doc.bins.values() for k in b.members}
         rows = []
         for bid, b in sorted(doc.bins.items(), key=lambda kv: kv[1].name.casefold()):
@@ -2536,6 +2620,8 @@ class DesktopApi:
                 if is_active and key in anchors and equity is not None and anchors[key] > 0:
                     start_sum += anchors[key]
                     now_sum += equity
+                asleep = key in dormant
+                last = self._engine.last_equity(key) if asleep else None
                 members.append(
                     {
                         "key": key,
@@ -2547,6 +2633,9 @@ class DesktopApi:
                         "open": open_n,
                         "idleDays": idle_days,
                         "idleTier": idle_tier,
+                        "dormant": asleep,
+                        "lastEquity": last[0] if last is not None else None,
+                        "lastSeen": last[1] if last is not None else None,
                     }
                 )
             rows.append(
@@ -2555,6 +2644,7 @@ class DesktopApi:
                     "name": b.name,
                     "posture": b.posture,
                     "active": is_active,
+                    "held": bid in rot.holds,
                     "maxIdle": max_idle,
                     "periodPl": (now_sum - start_sum) / start_sum if start_sum > 0 else None,
                     "members": members,
@@ -2578,11 +2668,29 @@ class DesktopApi:
                 known.setdefault(akey, None)
         for akey in self._cfg.account_names:
             known.setdefault(akey, None)
-        binnable = [
-            {"key": akey, "name": self._account_name(akey)}
-            for akey in known
-            if akey not in binned and akey != master_key
-        ]
+        prop_doc = self._prop_store.current()
+        binnable = []
+        for akey in known:
+            if akey in binned or akey == master_key:
+                continue
+            found = prop_doc.container_of(akey)
+            stage = None
+            fee = None
+            if found is not None:
+                _, c = found
+                stage = c.stages.index(akey) + 1
+                fee = c.fee_paid
+            server = akey.split("@", 1)[1] if "@" in akey else ""
+            binnable.append(
+                {
+                    "key": akey,
+                    "name": self._account_name(akey),
+                    "firm": server.split("-")[0].split(".")[0].casefold(),
+                    "stage": stage,
+                    "fee": fee,
+                    "pool": akey in doc.pool,
+                }
+            )
         binnable.sort(key=lambda a: str(a["name"]).casefold())
         due = (
             rot.active is not None
@@ -2603,6 +2711,11 @@ class DesktopApi:
             if bid in by_id
         ]
         warnings = binner.idle_warnings(order, doc.bins, facts, doc.period_days)
+        if doc.bins and doc.dormancy and self._cfg.close_terminals is TerminalClosing.NEVER:
+            warnings.append(
+                "dormancy is on but the app's close-terminals setting says never close: "
+                "a resting bin stops its workers, the terminal windows stay open"
+            )
         n_binned = sum(len(b.members) for b in doc.bins.values())
         if n_binned:
             k_rec = min(4, max(1, -(-n_binned // 4)))
@@ -2666,6 +2779,9 @@ class DesktopApi:
                 else 0.0,
                 "stopPct": doc.stop_pct,
                 "cooldownDays": doc.cooldown_days,
+                "waking": rot.waking,
+                "wakingName": doc.bins[rot.waking].name if rot.waking in doc.bins else None,
+                "dormancy": doc.dormancy,
             },
         }
 
@@ -2712,6 +2828,63 @@ class DesktopApi:
             said += "; not " + "; ".join(refused)
         return _ok(said)
 
+    def bins_pool(self, key: str, on: bool) -> dict[str, Any]:
+        """The "joins the rotation" flag, flipped from the account's own page. Advice
+        to the setup flow (pre-picked there) and consent for the self-maintaining
+        binner; an account already binned is in the rotation by that fact."""
+        why = self._bin_store.set_pool(str(key), bool(on))
+        if why is not None:
+            return _no(why)
+        return _ok(
+            "in the rotation pool — Set up bins pre-picks it" if on else "out of the rotation pool"
+        )
+
+    def bins_setup(self, keys: list[str]) -> dict[str, Any]:
+        """Bins from nothing: the chosen accounts are laid out by the binner's own
+        math (K derived from the count, a conservative bin for phase-2/funded, firm
+        anti-affinity, values balanced) and the bins are created and filled in one
+        gesture. Only from a clean slate -- with bins standing, Recompute is the
+        arranger -- and inert until a bin is activated, so there is nothing to undo
+        that a Delete or Unbin cannot."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        if doc.bins:
+            return _no("bins already exist — Recompute rearranges them; this starts from none")
+        chosen = list(dict.fromkeys(str(k).strip() for k in keys if str(k).strip()))
+        if not chosen:
+            return _no("pick at least one account")
+        prop = self._prop_store.current()
+        now = time.time()
+        facts = {k: self._account_facts(k, prop, now) for k in chosen}
+        layout = binner.bootstrap(facts)
+        letters = "ABCDEFGH"
+        n_cons = sum(1 for posture, _ in layout.groups if posture == "conservative")
+        normal_i = cons_i = created = placed = 0
+        for posture, members in layout.groups:
+            if posture == "conservative":
+                name = "Conservative" if n_cons == 1 else f"Conservative {letters[cons_i]}"
+                cons_i += 1
+            else:
+                name = f"Bin {letters[normal_i]}"
+                normal_i += 1
+            bid, why = self._bin_store.create(name)
+            if why is not None or bid is None:
+                return _no(why or "could not create a bin")
+            created += 1
+            if posture == "conservative":
+                self._bin_store.set_posture(bid, "conservative")
+            for key in members:
+                if self._bin_store.assign(key, bid) is None:
+                    placed += 1
+        said = (
+            f"{created} bin{'' if created == 1 else 's'} created, "
+            f"{placed} account{'' if placed == 1 else 's'} placed — "
+            "review, adjust, then activate the first bin"
+        )
+        if layout.notes:
+            said += ". " + "; ".join(layout.notes)
+        return _ok(said)
+
     def bins_period(self, days_text: str) -> dict[str, Any]:
         said = str(days_text or "").strip()
         if not said.isdigit():
@@ -2753,9 +2926,10 @@ class DesktopApi:
                         f"to the same week. Activate anyway?"
                     ),
                 }
+        dormant = self._engine.dormant_accounts()
         if rot.active is not None and rot.active in doc.bins:
             out = doc.bins[rot.active]
-            held, unknown = self._bin_open_count(out)
+            held, unknown = self._bin_open_count(out, dormant)
             if held:
                 return _no(
                     f"{out.name} still holds {held} open trade(s) or order(s); "
@@ -2766,6 +2940,21 @@ class DesktopApi:
                     f"cannot read the book of {', '.join(unknown)} in {out.name}; "
                     "connect it (or unbin it) before handing over"
                 )
+        asleep = [k for k in b.members if k in dormant]
+        if asleep:
+            # Phase 5's two-phase handover: the bin's terminals are closed, so they
+            # are started first -- the wheel rests meanwhile -- and the engine flips
+            # the bin live with fresh anchors when they connect (or at the deadline,
+            # with whoever did; the rest are named and anchored on first sight).
+            why = self._bin_store.begin_wake(str(bid), time.time() + _WAKE_GRACE_S)
+            if why is not None:
+                return _no(why)
+            n = len(asleep)
+            return _ok(
+                f"{b.name} is waking: {n} terminal{'' if n == 1 else 's'} starting. "
+                f"It goes live when they connect (up to ~{int(_WAKE_GRACE_S // 60)} min); "
+                "the wheel rests meanwhile"
+            )
         equity: dict[str, float] = {}
         for key in b.members:
             view = self._view_of_account(key)
@@ -2779,13 +2968,33 @@ class DesktopApi:
             f"bin {b.name} is live: {n} account{'' if n == 1 else 's'} trading, the rest resting"
         )
 
+    def bins_wake(self, bid: str) -> dict[str, Any]:
+        """Hold one resting bin awake by hand: its terminals start now -- for checking
+        logins or eyeballing an account mid-rest -- and stay up until the next
+        handover, when every hold clears and the bin goes back to sleep."""
+        doc = self._bin_store.current()
+        b = doc.bins.get(str(bid))
+        if b is None:
+            return _no("that bin is gone")
+        if doc.rotation.active == str(bid) and not doc.rotation.retired:
+            return _no(f"{b.name} is live; its terminals already run")
+        why = self._bin_store.hold(str(bid))
+        if why is not None:
+            return _no(why)
+        return _ok(
+            f"{b.name} is waking: its terminals start now and stay up until the next handover"
+        )
+
     def bins_dismiss(self) -> dict[str, Any]:
         self._bin_store.drop_proposal()
         return _ok("proposal dismissed")
 
-    def bins_set_breakers(self, stop_text: str, cooldown_text: str) -> dict[str, Any]:
-        """The breaker dialog's save: the period stop percent (0 switches it off) and
-        the cooldown days the next activation stays gated after a stop."""
+    def bins_set_breakers(
+        self, stop_text: str, cooldown_text: str, dormancy: bool = True
+    ) -> dict[str, Any]:
+        """The breaker dialog's save: the period stop percent (0 switches it off),
+        the cooldown days the next activation stays gated after a stop, and whether a
+        resting bin's terminals are closed (dormancy)."""
         stop_said = str(stop_text or "").replace("%", "").replace(",", ".").strip()
         try:
             stop = float(stop_said) if stop_said else 0.0
@@ -2794,12 +3003,17 @@ class DesktopApi:
         rest_said = str(cooldown_text or "").strip()
         if not rest_said.isdigit():
             return _no(f"{rest_said!r} is not a whole number of days")
-        why = self._bin_store.set_breakers(stop, int(rest_said))
+        why = self._bin_store.set_breakers(stop, int(rest_said), bool(dormancy))
         if why is not None:
             return _no(why)
-        if stop <= 0:
-            return _ok("period stop off — bins retire only by your hand")
-        return _ok(f"period stop at −{stop:g}%, cooldown {rest_said} day(s)")
+        bits = []
+        bits.append(
+            f"period stop at −{stop:g}%, cooldown {rest_said} day(s)"
+            if stop > 0
+            else "period stop off — bins retire only by your hand"
+        )
+        bits.append("resting bins close their terminals" if dormancy else "terminals stay running")
+        return _ok("; ".join(bits))
 
     def bins_recompute(self) -> dict[str, Any]:
         """Run the rebinner and park its diff where every window sees it. Nothing moves
@@ -2860,7 +3074,7 @@ class DesktopApi:
         active = doc.rotation.active
         if touches_live and active is not None and active in doc.bins:
             live = doc.bins[active]
-            held_n, unknown = self._bin_open_count(live)
+            held_n, unknown = self._bin_open_count(live, self._engine.dormant_accounts())
             if held_n:
                 return _no(
                     f"the proposal touches the live bin and {live.name} still holds "

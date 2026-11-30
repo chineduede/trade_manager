@@ -190,14 +190,101 @@ def test_nothing_live_means_nothing_to_retire() -> None:
 
 def test_breaker_knobs_hold_their_bounds_and_survive_the_period_knob() -> None:
     s = store()
-    assert s.set_breakers(60.0, 1) is not None
-    assert s.set_breakers(3.0, 99) is not None
-    assert s.set_breakers(5.0, 2) is None
+    assert s.set_breakers(60.0, 1, True) is not None
+    assert s.set_breakers(3.0, 99, True) is not None
+    assert s.set_breakers(5.0, 2, True) is None
     assert s.set_period(10) is None, "the knobs share a row; one save must not wipe the other"
     doc = s.current()
     assert (doc.stop_pct, doc.cooldown_days, doc.period_days) == (5.0, 2, 10)
-    assert s.set_breakers(0.0, 0) is None  # off is a setting, not an error
+    assert s.set_breakers(0.0, 0, True) is None  # off is a setting, not an error
     assert s.current().stop_pct == 0.0
+
+
+def test_dormancy_is_on_by_default_and_the_knob_sticks() -> None:
+    s = store()
+    assert s.current().dormancy, "a bare store reads as dormancy on -- the point of phase 5"
+    assert s.set_breakers(3.0, 1, False) is None
+    assert not s.current().dormancy
+    assert s.set_period(10) is None, "the knobs share a row; one save must not wipe the other"
+    assert not s.current().dormancy
+    assert s.set_breakers(3.0, 1, True) is None
+    assert s.current().dormancy
+
+
+def test_a_wake_in_flight_rests_the_whole_wheel() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    s.assign(A1, a)
+    s.assign(A2, b)
+    assert s.activate(a, {A1: 10_000.0}, now=1_000.0) is None
+    assert not s.current().resting(A1), "the live bin trades before the wake"
+    assert s.begin_wake(b, deadline=1_120.0) is None
+    doc = s.current()
+    assert doc.rotation.waking == b and doc.rotation.wake_deadline == 1_120.0
+    assert doc.resting(A1), "the outgoing bin rests the moment the handover is in flight"
+    assert doc.resting(A2), "the waking bin rests too until the flip takes its anchors"
+    assert not doc.resting(A3), "an unbinned account never rests"
+    assert s.activate(b, {A2: 5_000.0}, now=1_050.0) is None
+    rot = s.current().rotation
+    assert rot.waking is None and rot.wake_deadline is None, "the flip completes the wake"
+    assert rot.active == b
+
+
+def test_begin_wake_refuses_what_activate_would() -> None:
+    s = store()
+    a, _ = s.create("A")
+    assert a is not None
+    assert s.begin_wake("gone", deadline=1.0) == "that bin is gone"
+    assert s.activate(a, {}, now=1.0) is None
+    assert s.begin_wake(a, deadline=2.0) == "A is already live"
+    assert s.retire(-0.05, now=3.0, cooldown_s=10.0) is None
+    assert s.begin_wake(a, deadline=4.0) is None, "resuming a stopped bin wakes it first"
+
+
+def test_holds_survive_a_retire_and_clear_on_activation() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    assert s.hold("gone") == "that bin is gone"
+    assert s.hold(b) is None
+    assert s.hold(b) is None, "holding a held bin is a no-op, not an error"
+    assert s.current().rotation.holds == (b,)
+    assert s.activate(a, {}, now=1.0) is None
+    assert s.current().rotation.holds == (), "the handover is when a held bin goes back to sleep"
+    assert s.hold(b) is None
+    assert s.retire(-0.05, now=2.0, cooldown_s=10.0) is None
+    assert s.current().rotation.holds == (b,), "the breaker must not swallow a hold"
+
+
+def test_late_anchor_joins_the_live_bin_once() -> None:
+    s = store()
+    a, _ = s.create("A")
+    assert a is not None
+    s.assign(A1, a)
+    s.assign(A2, a)
+    assert s.activate(a, {A1: 10_000.0}, now=1.0) is None
+    assert s.add_anchor(A3, 7_000.0) == "not a member of the live bin"
+    assert s.add_anchor(A1, 9_999.0) == "already anchored"
+    assert s.add_anchor(A2, 5_000.0) is None
+    assert s.current().rotation.start_equity == ((A1, 10_000.0), (A2, 5_000.0))
+    assert s.add_anchor(A2, 5_001.0) == "already anchored"
+
+
+def test_a_vanished_waking_bin_reads_as_no_wake() -> None:
+    s = store()
+    a, _ = s.create("A")
+    b, _ = s.create("B")
+    assert a is not None and b is not None
+    s.assign(A1, a)
+    assert s.activate(a, {}, now=1.0) is None
+    assert s.begin_wake(b, deadline=2.0) is None
+    assert s.delete(b) is None, "only the live bin refuses deletion"
+    doc = s.current()
+    assert doc.rotation.waking is None, "a wake whose bin vanished must not rest the wheel forever"
+    assert not doc.resting(A1)
 
 
 def test_two_windows_fold_into_each_other() -> None:
@@ -207,3 +294,33 @@ def test_two_windows_fold_into_each_other() -> None:
     assert bid in b.current().bins  # b re-reads on the store's stamp
     assert b.assign(A1, bid) is None
     assert a.current().bins[bid].members == (A1,)
+
+
+def test_the_pool_flag_is_idempotent_and_shared() -> None:
+    s = store()
+    assert s.current().pool == frozenset()
+    assert s.set_pool(A1, True) is None
+    assert s.set_pool(A1, True) is None, "already in: nothing to write"
+    assert s.set_pool(A2, True) is None
+    assert s.current().pool == {A1, A2}
+    assert s.set_pool(A1, False) is None
+    assert s.set_pool(A1, False) is None
+    assert s.current().pool == {A2}
+    assert s.set_pool("  ", True) is not None
+    other = BinStore()  # a second window reads the same flag
+    assert other.current().pool == {A2}
+
+
+def test_the_pool_survives_unrelated_writes() -> None:
+    s = store()
+    assert s.set_pool(A1, True) is None
+    assert s.set_period(5) is None
+    assert s.set_breakers(2.0, 1, True) is None
+    a, _ = s.create("Bin A")
+    assert a is not None
+    doc = s.current()
+    assert doc.pool == {A1}, "the flag rides its own row; nothing else touches it"
+    # Binning the flagged account does not clear the flag: it matters again the
+    # moment the account is unbinned.
+    assert s.assign(A1, a) is None
+    assert s.current().pool == {A1}

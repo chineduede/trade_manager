@@ -9,7 +9,7 @@ whatever they violate.
 
 from __future__ import annotations
 
-from mt5copier.binner import AccountFacts, idle_warnings, ordering, propose
+from mt5copier.binner import AccountFacts, bootstrap, derive_k, idle_warnings, ordering, propose
 from mt5copier.bins import Bin
 
 
@@ -175,3 +175,62 @@ def test_the_day25_assertion_flags_the_account_by_name() -> None:
     # Even trading next, b's account reaches 18 + 7 = 25; c reaches 9 + 14 = 23, fine.
     assert len(got) == 1
     assert "2@maven-x" in got[0] and "25d" in got[0]
+
+
+# --- bootstrap: bins from nothing ------------------------------------------------------------
+
+
+def test_k_is_derived_never_configured() -> None:
+    assert derive_k(1) == 1
+    assert derive_k(4) == 1
+    assert derive_k(5) == 2
+    assert derive_k(15) == 4
+    assert derive_k(40) == 4, "growth adds members, not bins"
+
+
+def test_bootstrap_places_everyone_and_keeps_firms_apart() -> None:
+    all_facts = by_key(
+        [
+            facts("1@ftmo-x"),
+            facts("2@ftmo-y"),
+            facts("3@e8-x"),
+            facts("4@maven-x"),
+            facts("5@alpha-x"),
+            facts("6@fn-x"),
+        ]
+    )
+    got = bootstrap(all_facts)
+    assert len(got.groups) == 2
+    assert all(posture == "normal" for posture, _ in got.groups)
+    placed = [k for _, members in got.groups for k in members]
+    assert sorted(placed) == sorted(all_facts), "every chosen account lands somewhere"
+    for _, members in got.groups:
+        firms = [all_facts[k].firm for k in members]
+        assert len(firms) == len(set(firms)), "same-firm accounts never share a bin"
+    assert got.notes == ()
+
+
+def test_bootstrap_gives_phase2_a_conservative_bin_even_in_a_tiny_fleet() -> None:
+    all_facts = by_key(
+        [facts("1@ftmo-x"), facts("2@e8-x"), facts("3@maven-x", stage=2, value=500.0)]
+    )
+    got = bootstrap(all_facts)
+    assert len(got.groups) == 2, "three accounts alone would be one bin; the posture forces two"
+    cons = [members for posture, members in got.groups if posture == "conservative"]
+    assert cons == [("3@maven-x",)]
+    assert any("conservative bin of their own" in n for n in got.notes)
+
+
+def test_bootstrap_of_an_all_funded_fleet_makes_every_bin_conservative() -> None:
+    all_facts = by_key([facts(f"{i}@firm{i}-x", stage=3, value=600.0) for i in range(1, 6)])
+    got = bootstrap(all_facts)
+    assert len(got.groups) == 2
+    assert all(posture == "conservative" for posture, _ in got.groups)
+
+
+def test_bootstrap_says_so_when_a_firm_outgrows_the_bins() -> None:
+    all_facts = by_key([facts("1@ftmo-x"), facts("2@ftmo-y"), facts("3@ftmo-z")])
+    got = bootstrap(all_facts)
+    assert len(got.groups) == 1
+    assert got.groups[0][1] == ("1@ftmo-x", "2@ftmo-y", "3@ftmo-z")
+    assert any("ftmo has more accounts than bins can separate" in n for n in got.notes)
