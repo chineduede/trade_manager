@@ -385,12 +385,13 @@
           <button type="button" id="bins-period" class="plain-btn"></button>
           <button type="button" id="bins-breakers" class="plain-btn"></button>
           <button type="button" id="bins-stop" class="plain-btn" hidden>Stop rotation</button>
+          <button type="button" id="bins-setup" class="primary-btn" hidden>Set up bins…</button>
           <button type="button" id="bins-new" class="primary-btn">New bin…</button>
         </div>
         <div id="bins-warnings" class="small" hidden></div>
         <div id="bins-proposal" class="prop-card" hidden></div>
         <div id="bins-list"></div>
-        <div id="bins-empty" class="muted" hidden>None yet. Trading every account at once means one bad week can fail the whole fleet, and prop firms close accounts that sit idle ~30 days. Make a bin per cohort, assign slave accounts into them, then activate one bin: its accounts trade, every other binned account rests, and the weekly handover itself keeps each inactivity clock reset — no heartbeat trades. Accounts in no bin are untouched.</div>
+        <div id="bins-empty" class="muted" hidden>None yet. Trading every account at once means one bad week can fail the whole fleet, and prop firms close accounts that sit idle ~30 days. Set up bins… picks the accounts and lays them out by the binner's own math, or make bins by hand per cohort; then activate one bin: its accounts trade, every other binned account rests, and the weekly handover itself keeps each inactivity clock reset — no heartbeat trades. Accounts in no bin are untouched.</div>
       </section>
 
       <div class="muted small" id="bins-note">Activating a bin never orphans a copy: the outgoing bin's slaves simply take no new trades, their open copies stay managed to their natural close, and the handover waits for a flat book. Rotation reaches every profile; the flat check reads only the books this window can see, and says so when it cannot.</div>

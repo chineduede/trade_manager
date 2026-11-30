@@ -2464,55 +2464,60 @@ class DesktopApi:
         facts: dict[str, binner.AccountFacts] = {}
         for b in doc.bins.values():
             for key in b.members:
-                found = prop.container_of(key)
-                stage = 1
-                fee: float | None = None
-                if found is not None:
-                    _, c = found
-                    stage = c.stages.index(key) + 1
-                    fee = c.fee_paid
-                guards = self._guards_doc.for_account(prop.rules_key(key))
-                initial = guards.initial_balance
-                risk_limit: float | None = None
-                for rule in guards.rules:
-                    if rule.type != "daily_loss" or not rule.enabled:
-                        continue
-                    params, problems = rule.resolved()
-                    limit = params.get("limit")
-                    if problems or not isinstance(limit, int | float):
-                        continue
-                    pct: float | None = None
-                    if params.get("unit") == "percent":
-                        pct = float(limit)
-                    elif initial:
-                        pct = float(limit) / initial * 100.0
-                    if pct is not None and (risk_limit is None or pct < risk_limit):
-                        risk_limit = pct
-                view = self._view_of_account(key)
-                snap = view.snapshot if view is not None else None
-                equity = snap.equity if snap is not None else None
-                fragility = 0.0
-                if equity is not None and initial:
-                    fragility = min(1.0, max(0.0, (initial - equity) / initial))
-                pinned = False
-                if snap is not None:
-                    if snap.open_positions is not None:
-                        pinned = bool(snap.open_positions)
-                    elif snap.positions is not None:
-                        pinned = snap.positions > 0
-                server = key.split("@", 1)[1] if "@" in key else ""
-                firm = server.split("-")[0].split(".")[0].casefold()
-                facts[key] = binner.AccountFacts(
-                    key=key,
-                    firm=firm,
-                    stage=stage,
-                    value=(fee if fee else 100.0) * binner.stage_mult(stage),
-                    risk_limit=risk_limit,
-                    fragility=fragility,
-                    days_idle=self._idle_of(key, now)[0],
-                    pinned=pinned,
-                )
+                facts[key] = self._account_facts(key, prop, now)
         return facts
+
+    def _account_facts(self, key: str, prop: Any, now: float) -> binner.AccountFacts:
+        """One account's :class:`~mt5copier.binner.AccountFacts`, assembled from the
+        stores -- the rebinner's and the setup flow's shared reading."""
+        found = prop.container_of(key)
+        stage = 1
+        fee: float | None = None
+        if found is not None:
+            _, c = found
+            stage = c.stages.index(key) + 1
+            fee = c.fee_paid
+        guards = self._guards_doc.for_account(prop.rules_key(key))
+        initial = guards.initial_balance
+        risk_limit: float | None = None
+        for rule in guards.rules:
+            if rule.type != "daily_loss" or not rule.enabled:
+                continue
+            params, problems = rule.resolved()
+            limit = params.get("limit")
+            if problems or not isinstance(limit, int | float):
+                continue
+            pct: float | None = None
+            if params.get("unit") == "percent":
+                pct = float(limit)
+            elif initial:
+                pct = float(limit) / initial * 100.0
+            if pct is not None and (risk_limit is None or pct < risk_limit):
+                risk_limit = pct
+        view = self._view_of_account(key)
+        snap = view.snapshot if view is not None else None
+        equity = snap.equity if snap is not None else None
+        fragility = 0.0
+        if equity is not None and initial:
+            fragility = min(1.0, max(0.0, (initial - equity) / initial))
+        pinned = False
+        if snap is not None:
+            if snap.open_positions is not None:
+                pinned = bool(snap.open_positions)
+            elif snap.positions is not None:
+                pinned = snap.positions > 0
+        server = key.split("@", 1)[1] if "@" in key else ""
+        firm = server.split("-")[0].split(".")[0].casefold()
+        return binner.AccountFacts(
+            key=key,
+            firm=firm,
+            stage=stage,
+            value=(fee if fee else 100.0) * binner.stage_mult(stage),
+            risk_limit=risk_limit,
+            fragility=fragility,
+            days_idle=self._idle_of(key, now)[0],
+            pinned=pinned,
+        )
 
     def bins_state(self) -> dict[str, Any]:
         """Everything the Rotation page redraws from, in one call per poll."""
@@ -2594,11 +2599,28 @@ class DesktopApi:
                 known.setdefault(akey, None)
         for akey in self._cfg.account_names:
             known.setdefault(akey, None)
-        binnable = [
-            {"key": akey, "name": self._account_name(akey)}
-            for akey in known
-            if akey not in binned and akey != master_key
-        ]
+        prop_doc = self._prop_store.current()
+        binnable = []
+        for akey in known:
+            if akey in binned or akey == master_key:
+                continue
+            found = prop_doc.container_of(akey)
+            stage = None
+            fee = None
+            if found is not None:
+                _, c = found
+                stage = c.stages.index(akey) + 1
+                fee = c.fee_paid
+            server = akey.split("@", 1)[1] if "@" in akey else ""
+            binnable.append(
+                {
+                    "key": akey,
+                    "name": self._account_name(akey),
+                    "firm": server.split("-")[0].split(".")[0].casefold(),
+                    "stage": stage,
+                    "fee": fee,
+                }
+            )
         binnable.sort(key=lambda a: str(a["name"]).casefold())
         due = (
             rot.active is not None
@@ -2734,6 +2756,52 @@ class DesktopApi:
         said = "1 account added" if took == 1 else f"{took} accounts added"
         if refused:
             said += "; not " + "; ".join(refused)
+        return _ok(said)
+
+    def bins_setup(self, keys: list[str]) -> dict[str, Any]:
+        """Bins from nothing: the chosen accounts are laid out by the binner's own
+        math (K derived from the count, a conservative bin for phase-2/funded, firm
+        anti-affinity, values balanced) and the bins are created and filled in one
+        gesture. Only from a clean slate -- with bins standing, Recompute is the
+        arranger -- and inert until a bin is activated, so there is nothing to undo
+        that a Delete or Unbin cannot."""
+        self._refresh_shared()
+        doc = self._bin_store.current()
+        if doc.bins:
+            return _no("bins already exist — Recompute rearranges them; this starts from none")
+        chosen = list(dict.fromkeys(str(k).strip() for k in keys if str(k).strip()))
+        if not chosen:
+            return _no("pick at least one account")
+        prop = self._prop_store.current()
+        now = time.time()
+        facts = {k: self._account_facts(k, prop, now) for k in chosen}
+        layout = binner.bootstrap(facts)
+        letters = "ABCDEFGH"
+        n_cons = sum(1 for posture, _ in layout.groups if posture == "conservative")
+        normal_i = cons_i = created = placed = 0
+        for posture, members in layout.groups:
+            if posture == "conservative":
+                name = "Conservative" if n_cons == 1 else f"Conservative {letters[cons_i]}"
+                cons_i += 1
+            else:
+                name = f"Bin {letters[normal_i]}"
+                normal_i += 1
+            bid, why = self._bin_store.create(name)
+            if why is not None or bid is None:
+                return _no(why or "could not create a bin")
+            created += 1
+            if posture == "conservative":
+                self._bin_store.set_posture(bid, "conservative")
+            for key in members:
+                if self._bin_store.assign(key, bid) is None:
+                    placed += 1
+        said = (
+            f"{created} bin{'' if created == 1 else 's'} created, "
+            f"{placed} account{'' if placed == 1 else 's'} placed — "
+            "review, adjust, then activate the first bin"
+        )
+        if layout.notes:
+            said += ". " + "; ".join(layout.notes)
         return _ok(said)
 
     def bins_period(self, days_text: str) -> dict[str, Any]:

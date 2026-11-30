@@ -3963,6 +3963,7 @@ function renderBins() {
   var list = $('bins-list');
   list.textContent = '';
   live.bins.forEach(function (b) { list.appendChild(binCard(b, rot)); });
+  $('bins-setup').hidden = !!live.bins.length;
   $('bins-empty').hidden = !!live.bins.length;
   $('bins-note').hidden = !live.bins.length;
 }
@@ -4297,6 +4298,64 @@ function binsAssignFlow(b) {
   });
   say();
   input.focus();
+}
+
+function binsSetupFlow() {
+  // Bins from nothing: pick who joins the rotation, the binner lays them out (K from
+  // the count, a conservative bin for phase-2/funded, same-firm accounts apart,
+  // values balanced). Marks default to everyone — unticking is the opt-out — and
+  // nothing trades until a bin is activated.
+  var live = BN.live;
+  if (!live) return;
+  if (!live.binnable.length) {
+    toast('No account to bin: connect or log the slave accounts in first.', 'bad');
+    return;
+  }
+  var picked = {};
+  live.binnable.forEach(function (a) { picked[a.key] = true; });
+  var body = document.createElement('div');
+  var note = document.createElement('p');
+  note.className = 'muted';
+  note.textContent = 'These accounts join the rotation; untick any that should keep '
+    + 'trading on every signal. Phase comes from the Prop accounts page (a login linked '
+    + 'as a later stage of a chain reads as phase 2 or funded, and gets the conservative '
+    + 'bin) and the challenge cost from the chain’s Details… — fill those in first for '
+    + 'accurate grouping. Nothing trades until you activate a bin.';
+  body.appendChild(note);
+  var list = document.createElement('div');
+  list.className = 'pick-list';
+  body.appendChild(list);
+  var ok = $('modal-confirm');
+  function say() {
+    var n = Object.keys(picked).length;
+    ok.disabled = !n;
+    ok.textContent = 'Create bins for ' + n + ' account' + (n === 1 ? '' : 's');
+  }
+  live.binnable.forEach(function (a) {
+    var row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'pick-item picked';
+    row.appendChild(cardLine('pick-label', a.name));
+    var bits = [];
+    if (a.name !== a.key) bits.push(a.key);
+    if (a.stage) bits.push(a.stage >= 3 ? 'funded' : 'phase ' + a.stage);
+    else bits.push('not in a prop chain');
+    bits.push(a.fee ? '$' + a.fee + ' fee' : 'no fee entered');
+    row.appendChild(cardLine('pick-sub muted', bits.join(' · ')));
+    row.addEventListener('click', function () {
+      if (picked[a.key]) delete picked[a.key]; else picked[a.key] = true;
+      row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+      say();
+    });
+    list.appendChild(row);
+  });
+  showModal({
+    title: 'Set up the rotation’s bins?',
+    body: body,
+    confirm: 'Create the bins',
+    onConfirm: function () { bact(api().bins_setup(Object.keys(picked))); }
+  });
+  say();
 }
 
 function binsActivateFlow(b) {
@@ -6538,6 +6597,7 @@ function wire() {
   $('bins-new').addEventListener('click', binsNewFlow);
   $('bins-period').addEventListener('click', binsPeriodFlow);
   $('bins-breakers').addEventListener('click', binsBreakersFlow);
+  $('bins-setup').addEventListener('click', binsSetupFlow);
   $('bins-stop').addEventListener('click', binsStopFlow);
   $('bins-recompute').addEventListener('click', function () {
     bact(api().bins_recompute());
