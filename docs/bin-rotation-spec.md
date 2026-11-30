@@ -46,7 +46,7 @@ lives on heartbeat trades.)
 |---|---|---|
 | Stage (phase1/phase2/funded) | posture separation | prop-account chain store |
 | Firm | anti-affinity | prop container |
-| Initial balance / size | value proxy | prop chain |
+| Initial balance / size | value tilt (alloc_mult), risk %, fragility | guards store |
 | **Fee paid** | true sunk value | **NEW field** on prop container |
 | Progress to target (equity vs target) | value | equity readout + rules |
 | Distance to breach (daily/max DD headroom, trailing vs static) | fragility, bin posture | guards store + equity |
@@ -57,10 +57,16 @@ lives on heartbeat trades.)
 Derived:
 
 ```
-value(a)   = fee_paid × stage_mult × (1 + progress)
-             stage_mult: phase1 = 1, phase2 = 2.5, funded = 6
+value(a)   = fee_paid × stage_mult × alloc_mult
+             stage_mult: phase1 = 1, phase2 = 2.5, phase3 = 4, funded = 6
+             alloc_mult: sqrt(initial_balance / 50k) — size tilts value without
+                         drowning the fee; 1 when no initial balance is entered
 urgency(a) = days_idle(a)   — used ONLY for rotation ordering, never for bin assignment
 ```
+
+(The `(1 + progress)` term of the original design was dropped in the build — nothing fed
+it reliably; the allocation multiplier replaced it 2026-11-30 so a $200k account counts
+twice a $50k one, not the same.)
 
 ## 4. Binning algorithm — greedy, seeded, sticky
 
