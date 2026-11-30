@@ -95,9 +95,12 @@ pattern as the account-policy fold).
 1. Exact field layout of the merged card (the artifacts decide this).
 2. Is `continues` in v1, or is company+phase enough to start? (Lean yes — it is one
    optional picker and it powers both lineage and inheritance.)
-3. Does this land inside the unreleased 0.2.0 stack (reworking PR #13/#15/#16's UI
-   before release, so the container UI never ships) or as the next cycle after 0.2.0
-   releases? The entered-phase model, flat phase seg, binner multipliers and
-   fee-at-designation from #16 carry over either way.
+3. ~~Inside 0.2.0 or the next cycle?~~ **DECIDED 2026-11-30: it ends up as the 0.2.0
+   release.** The redesign is built on the stack before 0.2.0 ships, so the container
+   UI (the Prop account card's designate/Details/Unlink flows, the mutating Prop page)
+   never reaches users; the release notes' prop/account-tab bullets get rewritten to
+   describe the facts model. The entered-phase seg, binner multipliers and
+   fee-at-designation from PR #16 carry over whole. The migration section still
+   matters: containers shipped in 0.1.7, so existing chains in shared.db must fold.
 4. What other facts earn a field later (profit target, max daily loss as entered facts
    vs. derived from guards)? Start with only what the binner reads.
