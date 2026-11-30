@@ -951,6 +951,9 @@ input[type="range"]:focus-visible { outline: 2px solid var(--blue); outline-offs
 .pick-sub { font-size: 12.5px; }
 /* A pick that removes something, such as deleting a template: red, like other danger buttons. */
 .pick-item.pick-danger .pick-label { color: var(--red); }
+/* A multi-pick row (adding accounts to a bin): clicks mark, the button commits. */
+.pick-item.picked { background: var(--panel-raise); box-shadow: inset 0 0 0 1px var(--blue); }
+.pick-item.picked .pick-label::after { content: ' ✓'; color: var(--blue); }
 .gform { display: flex; flex-direction: column; gap: 12px; }
 .gform-line { display: flex; align-items: center; gap: 10px; }
 .gform-line input { flex: 1 1 auto; min-width: 0; }

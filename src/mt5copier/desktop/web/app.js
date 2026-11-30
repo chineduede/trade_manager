@@ -4210,20 +4210,69 @@ function binsDeleteFlow(b) {
 }
 
 function binsAssignFlow(b) {
+  // Clicks mark any number of accounts, the one button adds them all; the search box
+  // narrows without dropping marks made before the search.
   var live = BN.live;
   if (!live) return;
   if (!live.binnable.length) {
     toast('No account to add: every slave account the copier knows is already binned.', 'bad');
     return;
   }
-  var options = live.binnable.map(function (a) {
-    return {
-      label: a.name,
-      sub: a.name === a.key ? '' : a.key,
-      fn: function () { bact(api().bins_assign(a.key, b.id)); }
-    };
+  var picked = {};
+  var body = document.createElement('div');
+  var input = document.createElement('input');
+  input.className = 'pick-search';
+  input.placeholder = 'search name, account id, server…';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  body.appendChild(input);
+  var list = document.createElement('div');
+  list.className = 'pick-list';
+  body.appendChild(list);
+  var ok = $('modal-confirm');
+  function say() {
+    var n = Object.keys(picked).length;
+    ok.disabled = !n;
+    ok.textContent = n > 1 ? 'Add ' + n + ' accounts' : 'Add the account';
+  }
+  function build() {
+    list.textContent = '';
+    var terms = input.value.toLowerCase().split(/\s+/).filter(function (t) { return t; });
+    live.binnable.forEach(function (a) {
+      var hay = (a.name + ' ' + a.key).toLowerCase();
+      if (!terms.every(function (t) { return hay.indexOf(t) >= 0; })) return;
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+      row.appendChild(cardLine('pick-label', a.name));
+      if (a.name !== a.key) row.appendChild(cardLine('pick-sub muted', a.key));
+      row.addEventListener('click', function () {
+        if (picked[a.key]) delete picked[a.key]; else picked[a.key] = true;
+        row.className = 'pick-item' + (picked[a.key] ? ' picked' : '');
+        say();
+      });
+      list.appendChild(row);
+    });
+    if (!list.childNodes.length) {
+      list.appendChild(cardLine('muted gp-none', 'nothing matches that search'));
+    }
+  }
+  build();
+  input.addEventListener('input', build);
+  input.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      var first = list.querySelector('.pick-item');
+      if (first) first.click();
+    }
   });
-  pickModal('Add which account to ' + b.name + '?', options, 'search name, account id, server…');
+  showModal({
+    title: 'Add which accounts to ' + b.name + '?',
+    body: body,
+    confirm: 'Add the account',
+    onConfirm: function () { bact(api().bins_assign_many(Object.keys(picked), b.id)); }
+  });
+  say();
+  input.focus();
 }
 
 function binsActivateFlow(b) {

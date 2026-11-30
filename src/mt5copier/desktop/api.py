@@ -2693,6 +2693,25 @@ class DesktopApi:
             return _no(why)
         return _ok("moved" if bid else "unbinned; it trades by its own settings")
 
+    def bins_assign_many(self, keys: list[str], bid: str) -> dict[str, Any]:
+        """Several accounts into one bin in a single gesture. Each lands on its own --
+        one refusal (say, a stale row already binned from another window) never holds
+        the rest back; whatever was refused is said by name."""
+        took = 0
+        refused: list[str] = []
+        for key in keys:
+            why = self._bin_store.assign(str(key), str(bid))
+            if why is None:
+                took += 1
+            else:
+                refused.append(f"{key}: {why}")
+        if not took:
+            return _no("; ".join(refused) or "nothing to add")
+        said = "1 account added" if took == 1 else f"{took} accounts added"
+        if refused:
+            said += "; not " + "; ".join(refused)
+        return _ok(said)
+
     def bins_period(self, days_text: str) -> dict[str, Any]:
         said = str(days_text or "").strip()
         if not said.isdigit():
