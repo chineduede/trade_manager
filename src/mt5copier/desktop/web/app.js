@@ -502,11 +502,14 @@ function renderTicket() {
   var block = $('sizing-block');
   var rowsEl = $('sizing-rows');
   var sizing = (S.live && S.live.sizing) || [];
+  var restingN = (S.live && S.live.sizingResting) || 0;
   if (S.live && S.live.direct && !sizing.length) {
     block.hidden = false;
     rowsEl.textContent = '';
     $('sizing-sub').textContent = '';
-    $('sizing-note').textContent = 'No enabled slaves — nothing will be copied.';
+    $('sizing-note').textContent = restingN
+      ? 'Every slave is in a resting bin — nothing will take this order.'
+      : 'No enabled slaves — nothing will be copied.';
   } else if (t.ok && sizing.length) {
     block.hidden = false;
     $('sizing-sub').textContent = 'each from its own risk per trade';
@@ -536,7 +539,9 @@ function renderTicket() {
       rowsEl.appendChild(row);
     });
     $('sizing-note').textContent =
-      '≈ estimated — each terminal prices the stop and adds its commission';
+      (restingN ? restingN + ' resting slave' + (restingN === 1 ? '' : 's')
+        + ' will not take this order · ' : '')
+      + '≈ estimated — each terminal prices the stop and adds its commission';
   } else {
     block.hidden = true;
   }

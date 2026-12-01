@@ -32,6 +32,10 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " live, how many accounts rest, and when the wheel turns. And the card no"
             " longer stretches to match the slave grid beside it: it sizes to what it"
             " says.",
+            "The ticket's Slave sizing panel sizes only the slaves that would take the"
+            " order. A slave whose bin is resting gets no lot estimate — one quiet"
+            " line counts who sits this one out — and when every slave rests, the"
+            " panel says so instead of listing lots nobody will trade.",
         ),
     ),
     (

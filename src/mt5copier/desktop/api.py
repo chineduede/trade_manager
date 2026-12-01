@@ -519,6 +519,7 @@ class DesktopApi:
         # Hidden slaves are never spawned, so the denominator is the cards', not the
         # config's -- the bar and the Terminals page must tell one story.
         receiving, assigned = self._receiving_count()
+        sizing_rows, sizing_resting = self._sizing()
         return {
             "profile": active_profile(),
             "direct": engine.direct_mode(),
@@ -529,7 +530,8 @@ class DesktopApi:
             "feed": cfg.display_name(feed_tid) if feed_tid is not None else None,
             "quote": {"bid": quote.bid, "ask": quote.ask} if quote is not None else None,
             "book": rows,
-            "sizing": self._sizing(),
+            "sizing": sizing_rows,
+            "sizingResting": sizing_resting,
             "guardEvents": self._guard_events(now),
             "problemEvents": self._problem_events(now),
             "idleEvents": self._idle_events(now),
@@ -575,17 +577,24 @@ class DesktopApi:
             )
         return out
 
-    def _sizing(self) -> list[dict[str, Any]]:
-        """Each enabled slave's name and risk budget, for the ticket's sizing line.
+    def _sizing(self) -> tuple[list[dict[str, Any]], int]:
+        """Each enabled slave's name and risk budget, for the ticket's sizing line --
+        and how many slaves sit this order out because their bin rests.
 
         The budget is exact -- it is the same arithmetic the engine sizes with. The lots the
         page derives from it are an estimate (the slave's own terminal prices the stop
-        distance and adds commission), and the page says so.
+        distance and adds commission), and the page says so. A resting slave gets no row:
+        sizing an order it will never take would be the counts' lie all over again.
         """
         out: list[dict[str, Any]] = []
+        resting = 0
+        bins_doc = self._bin_store.current()
         for view in self._engine.views():
             tcfg = view.cfg
-            if tcfg.role is not Role.SLAVE or not tcfg.enabled:
+            if tcfg.role is not Role.SLAVE or not tcfg.enabled or tcfg.hidden:
+                continue
+            if bins_doc.resting(account_key(tcfg.last_login, tcfg.last_server)):
+                resting += 1
                 continue
             budget: float | None
             if tcfg.sizing_mode is SizingMode.FIXED_CASH_RISK:
@@ -602,7 +611,7 @@ class DesktopApi:
                     "risk": said,
                 }
             )
-        return out
+        return out, resting
 
     def rates(self, symbol: str, timeframe: str) -> dict[str, Any]:
         symbol = (symbol or "").strip().upper()
