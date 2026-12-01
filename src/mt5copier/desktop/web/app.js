@@ -1898,8 +1898,9 @@ function drawGlance(live) {
     }
   });
   var rot = live.rotation;
-  // Nothing worth a panel without a master in place and something to total up.
-  var worth = live.hasMaster && (connected > 0 || rot);
+  // Nothing worth a panel without a master in place and slaves to count; with slaves
+  // the panel always shows — even all-disconnected, "receiving 0 of 3" is the story.
+  var worth = live.hasMaster && (live.slaves.length > 0 || rot);
   g.hidden = !worth;
   if (!worth) return;
 
@@ -1924,13 +1925,16 @@ function drawGlance(live) {
   g.appendChild(dl);
 
   if (connected) {
-    g.appendChild(cardLine('glance-big mono', money(eq)));
+    var moneyBox = document.createElement('div');
+    moneyBox.className = 'glance-money';
+    moneyBox.appendChild(cardLine('glance-big mono', money(eq)));
     var flCls = fl > 0 ? 'green' : fl < 0 ? 'red' : 'muted';
-    g.appendChild(cardLine('glance-float mono ' + flCls,
+    moneyBox.appendChild(cardLine('glance-float mono ' + flCls,
       (fl >= 0 ? '+' : '') + money(fl) + ' floating'));
-    g.appendChild(cardLine('glance-cap',
+    moneyBox.appendChild(cardLine('glance-cap',
       'across ' + connected + ' connected'
       + (worst ? ' · worst margin ' + Math.round(worst * 100) + '%' : '')));
+    g.appendChild(moneyBox);
   }
 }
 

@@ -396,9 +396,11 @@ td .row-btn.more { padding: 0 12px; font-weight: 700; letter-spacing: 1px; }
 .red { color: var(--red); }
 .blue { color: var(--blue); }
 
-/* flex-start, not stretch: the master column sizes to its content instead of growing a
-   blank foot to match however many rows of slaves sit beside it (user call 2026-12-01). */
-#zones-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+/* The two columns bottom-align: whichever runs shorter, its elastic box takes up the
+   difference — the glance panel on the left, the dashed SLAVES drop zone on the right —
+   so neither side is ever a bare hole (user calls 2026-12-01, both directions). The
+   master zone itself never stretches; the panel below it does. */
+#zones-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: stretch; }
 #master-col { flex: 1 1 300px; max-width: 400px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 #zone-slaves { flex: 2 1 480px; min-width: 0; }
 
@@ -411,7 +413,11 @@ td .row-btn.more { padding: 0 12px; font-weight: 700; letter-spacing: 1px; }
   border-radius: 12px;
   padding: 18px;
   display: flex; flex-direction: column; gap: 10px;
+  flex: 1 1 auto; /* the column's elastic box: it takes the height the slaves grid sets */
 }
+/* The money sinks to the panel's foot when the slaves grid beside it runs deep — an
+   anchored stat block, not a blank foot; snug panels look unchanged (auto margin = 0). */
+.glance-money { display: flex; flex-direction: column; gap: 10px; margin-top: auto; }
 .glance h2 {
   margin: 0; font-size: 12.5px; letter-spacing: 0.14em;
   color: var(--muted); font-weight: 600;
@@ -443,12 +449,15 @@ td .row-btn.more { padding: 0 12px; font-weight: 700; letter-spacing: 1px; }
 }
 body.dragging-terminals .zone-cue { display: inline-block; }
 .zone.drop-hot { border-color: var(--blue); background: rgba(126, 166, 224, 0.10); }
-/* A grid, not a wrap: every card the same width from the track, and the same height
-   from the 1fr rows, so a zone reads as one even set rather than a ragged shelf. */
+/* A grid, not a wrap: every card the same width from the track, and cards within a row
+   levelled to the row's tallest, so a zone reads as one even set rather than a ragged
+   shelf. Rows size to content and pack at the top (not 1fr): a zone stretched to
+   bottom-align with the column beside it keeps its cards natural and banks the
+   leftover space at its foot as plain drop room. */
 .zone-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  grid-auto-rows: 1fr;
+  align-content: start;
   gap: 14px;
   flex: 1 1 auto;
 }
