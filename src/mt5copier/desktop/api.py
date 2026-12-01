@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
+from math import ceil
 from typing import TYPE_CHECKING, Any
 
 from .. import (
@@ -515,16 +516,22 @@ class DesktopApi:
         rows += [_order_row(o, now) for o in engine.direct_orders()]
 
         health = engine.health()
+        # Hidden slaves are never spawned, so the denominator is the cards', not the
+        # config's -- the bar and the Terminals page must tell one story.
+        receiving, assigned = self._receiving_count()
+        sizing_rows, sizing_resting = self._sizing()
         return {
             "profile": active_profile(),
             "direct": engine.direct_mode(),
             "copying": cfg.copying_enabled,
             "dryRun": cfg.dry_run,
-            "slaves": len(cfg.slaves),
+            "slaves": assigned,
+            "receiving": receiving,
             "feed": cfg.display_name(feed_tid) if feed_tid is not None else None,
             "quote": {"bid": quote.bid, "ask": quote.ask} if quote is not None else None,
             "book": rows,
-            "sizing": self._sizing(),
+            "sizing": sizing_rows,
+            "sizingResting": sizing_resting,
             "guardEvents": self._guard_events(now),
             "problemEvents": self._problem_events(now),
             "idleEvents": self._idle_events(now),
@@ -570,17 +577,24 @@ class DesktopApi:
             )
         return out
 
-    def _sizing(self) -> list[dict[str, Any]]:
-        """Each enabled slave's name and risk budget, for the ticket's sizing line.
+    def _sizing(self) -> tuple[list[dict[str, Any]], int]:
+        """Each enabled slave's name and risk budget, for the ticket's sizing line --
+        and how many slaves sit this order out because their bin rests.
 
         The budget is exact -- it is the same arithmetic the engine sizes with. The lots the
         page derives from it are an estimate (the slave's own terminal prices the stop
-        distance and adds commission), and the page says so.
+        distance and adds commission), and the page says so. A resting slave gets no row:
+        sizing an order it will never take would be the counts' lie all over again.
         """
         out: list[dict[str, Any]] = []
+        resting = 0
+        bins_doc = self._bin_store.current()
         for view in self._engine.views():
             tcfg = view.cfg
-            if tcfg.role is not Role.SLAVE or not tcfg.enabled:
+            if tcfg.role is not Role.SLAVE or not tcfg.enabled or tcfg.hidden:
+                continue
+            if bins_doc.resting(account_key(tcfg.last_login, tcfg.last_server)):
+                resting += 1
                 continue
             budget: float | None
             if tcfg.sizing_mode is SizingMode.FIXED_CASH_RISK:
@@ -597,7 +611,7 @@ class DesktopApi:
                     "risk": said,
                 }
             )
-        return out
+        return out, resting
 
     def rates(self, symbol: str, timeframe: str) -> dict[str, Any]:
         symbol = (symbol or "").strip().upper()
@@ -881,6 +895,44 @@ class DesktopApi:
             "resting": self._bin_store.current().resting(key),
         }
 
+    def _receiving_count(self) -> tuple[int, int]:
+        """How many assigned slaves would take a new trade right now, and how many
+        exist. The honest number behind "feeds N slaves" and the status bar: a slave
+        counts only when its worker is up and nothing slave-side stands in the way --
+        a resting bin, a pause, a hold, the demo guard. Mirrors the card state word's
+        'copying' arm, so every count agrees with the cards beside it."""
+        cfg = self._cfg
+        holds = self._engine.holds()
+        bins_doc = self._bin_store.current()
+        total = receiving = 0
+        for view in self._engine.views():
+            tcfg = view.cfg
+            if tcfg.role is not Role.SLAVE or tcfg.hidden:
+                continue
+            total += 1
+            tid = tcfg.terminal_id
+            info = row_info(
+                view,
+                timeout_s=cfg.heartbeat_timeout_s,
+                hold_reason=holds.get(tid),
+                display_name=cfg.display_name(tid),
+            )
+            down = info.tier in ("serious", "critical", "muted") or (
+                info.tier == "warning" and not info.hold_reason
+            )
+            key = account_key(tcfg.last_login, tcfg.last_server)
+            if not (
+                down
+                or view.claim_refused
+                or tid in self._logging_in
+                or info.demo_guard_blocked
+                or info.hold_reason
+                or info.paused
+                or bins_doc.resting(key)
+            ):
+                receiving += 1
+        return receiving, total
+
     def terminals_state(self) -> dict[str, Any]:
         """Everything the Terminals page redraws from, in one call per poll."""
         self._refresh_shared()
@@ -915,15 +967,32 @@ class DesktopApi:
         virtual: dict[str, Any] | None = None
         if cfg.mode is AppMode.TRADING:
             feed_tid = engine.direct_feed()
+            # The rotation's headline rides the master card: which bin is live and how
+            # long it has, so the Terminals page explains its own RESTING pills.
+            doc = self._bin_store.current()
+            rot = doc.rotation
+            glance: dict[str, Any] | None = None
+            if rot.active is not None and rot.active in doc.bins:
+                days_left: int | None = None
+                if rot.activated_at is not None:
+                    gone = (time.time() - rot.activated_at) / 86400.0
+                    days_left = max(0, ceil(doc.period_days - gone))
+                glance = {
+                    "bin": doc.bins[rot.active].name,
+                    "retired": rot.retired,
+                    "daysLeft": days_left,
+                }
             virtual = {
                 "feed": cfg.display_name(feed_tid) if feed_tid is not None else None,
                 "positions": len(engine.direct_positions()),
                 "orders": len(engine.direct_orders()),
+                "rotation": glance,
             }
         return {
             "master": master,
             "virtual": virtual,
             "slaves": slaves,
+            "receiving": self._receiving_count()[0],
             "detected": detected,
             "parked": parked,
             "dryRun": cfg.dry_run,

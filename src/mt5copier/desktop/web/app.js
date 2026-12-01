@@ -502,11 +502,14 @@ function renderTicket() {
   var block = $('sizing-block');
   var rowsEl = $('sizing-rows');
   var sizing = (S.live && S.live.sizing) || [];
+  var restingN = (S.live && S.live.sizingResting) || 0;
   if (S.live && S.live.direct && !sizing.length) {
     block.hidden = false;
     rowsEl.textContent = '';
     $('sizing-sub').textContent = '';
-    $('sizing-note').textContent = 'No enabled slaves — nothing will be copied.';
+    $('sizing-note').textContent = restingN
+      ? 'Every slave is in a resting bin — nothing will take this order.'
+      : 'No enabled slaves — nothing will be copied.';
   } else if (t.ok && sizing.length) {
     block.hidden = false;
     $('sizing-sub').textContent = 'each from its own risk per trade';
@@ -536,7 +539,9 @@ function renderTicket() {
       rowsEl.appendChild(row);
     });
     $('sizing-note').textContent =
-      '≈ estimated — each terminal prices the stop and adds its commission';
+      (restingN ? restingN + ' resting slave' + (restingN === 1 ? '' : 's')
+        + ' will not take this order · ' : '')
+      + '≈ estimated — each terminal prices the stop and adds its commission';
   } else {
     block.hidden = true;
   }
@@ -607,7 +612,7 @@ function renderShell() {
   halt.disabled = S.haltBusy;
 
   $('page-sub').textContent = live.direct
-    ? 'Orders placed here are copied to ' + live.slaves + ' slave' + (live.slaves === 1 ? '' : 's')
+    ? 'Orders placed here are copied to ' + slaveCount(live.receiving, live.slaves)
     : 'This profile copies a master — direct trading is off.';
 
   // With a real master, orders are placed in its own terminal and only copied from
@@ -626,7 +631,7 @@ function renderShell() {
   $('dot-feed').className = 'dot ' + (live.feed ? 'green' : 'red');
   $('status-feed').textContent = live.feed ? 'feed: ' + live.feed : 'no feed';
   $('status-copying').textContent = live.copying
-    ? 'Copying to ' + live.slaves + ' slave' + (live.slaves === 1 ? '' : 's')
+    ? 'Copying to ' + slaveCount(live.receiving, live.slaves)
     : 'Copying halted';
   $('status-dry').hidden = !live.dryRun;
 }
@@ -1433,6 +1438,16 @@ function money(v) {
   return (v < 0 ? '−' : '') + parts.join('.');
 }
 
+// The honest slave count: '4 of 10 slaves' while bins rest or terminals are down,
+// plain '10 slaves' when every one of them would take the trade.
+function slaveCount(receiving, total) {
+  var word = ' slave' + (total === 1 ? '' : 's');
+  if (typeof receiving === 'number' && receiving < total) {
+    return receiving + ' of ' + total + word;
+  }
+  return total + word;
+}
+
 function renderTerminals() {
   var live = T.live;
   // From pointer-down to drop the source card must stay the element the pointer started
@@ -1810,8 +1825,7 @@ function terminalCard(c, live) {
       info = (c.risk ? c.risk + ' · ' : '') + openWord(c) + ruled;
     }
   } else {
-    info = openWord(c) + ' · feeds ' + live.slaves.length
-      + ' slave' + (live.slaves.length === 1 ? '' : 's');
+    info = openWord(c) + ' · feeds ' + slaveCount(live.receiving, live.slaves.length);
   }
   var infoLine = cardLine(infoCls, info);
   if (infoTitle) infoLine.dataset.tip = infoTitle;
@@ -1833,9 +1847,43 @@ function virtualCard(live) {
   el.appendChild(cardLine('tcard-acct', 'you are the master'));
   el.appendChild(cardLine('tcard-book',
     v.positions ? v.positions + ' open · ' + v.orders + ' resting' : 'nothing open'));
-  var feeds = 'feeds ' + live.slaves.length + ' slave' + (live.slaves.length === 1 ? '' : 's');
+  var feeds = 'feeds ' + slaveCount(live.receiving, live.slaves.length);
   el.appendChild(cardLine('tcard-info',
     feeds + (v.feed ? '' : ' · connect an MT5 slave for prices')));
+
+  // The fleet's one readout: combined equity and floating across the connected
+  // slaves, and the tightest margin — the ten cards' story without reading ten cards.
+  var eq = 0, fl = 0, connected = 0, worst = null;
+  live.slaves.forEach(function (s) {
+    if (s.equity === null || s.equity === undefined) return;
+    connected++;
+    eq += s.equity;
+    if (s.floatingPl !== null && s.floatingPl !== undefined) fl += s.floatingPl;
+    if (s.marginUsed !== null && s.marginUsed !== undefined) {
+      worst = worst === null ? s.marginUsed : Math.max(worst, s.marginUsed);
+    }
+  });
+  if (connected) {
+    el.appendChild(cardLine('tcard-acct',
+      'fleet · ' + connected + ' connected' + (worst ? ' · worst margin ' + Math.round(worst * 100) + '%' : '')));
+    el.appendChild(cardLine('tcard-big mono', money(eq)));
+    var flCls = fl > 0 ? 'green' : fl < 0 ? 'red' : 'muted';
+    el.appendChild(cardLine('tcard-float mono ' + flCls,
+      (fl >= 0 ? '+' : '') + money(fl) + ' floating'));
+  }
+
+  // The rotation's headline, so the RESTING pills beside this card explain themselves.
+  var rot = v.rotation;
+  if (rot) {
+    var resting = 0;
+    live.slaves.forEach(function (s) { if (s.resting) resting++; });
+    var said = 'bin ' + rot.bin + (rot.retired ? ' stopped' : ' live');
+    if (resting) said += ' · ' + resting + ' resting';
+    if (!rot.retired && rot.daysLeft !== null && rot.daysLeft !== undefined) {
+      said += ' · turns in ' + rot.daysLeft + 'd';
+    }
+    el.appendChild(cardLine('tcard-info' + (rot.retired ? ' red' : ''), said));
+  }
 
   var go = document.createElement('button');
   go.type = 'button';
@@ -1972,8 +2020,7 @@ function popContent(c, live) {
         copy.appendChild(cardLine('mono ' + (c.guard.tone || ''), c.guard.text));
       }
     } else {
-      copy.textContent = openWord(c) + ' · feeds ' + live.slaves.length
-        + ' slave' + (live.slaves.length === 1 ? '' : 's');
+      copy.textContent = openWord(c) + ' · feeds ' + slaveCount(live.receiving, live.slaves.length);
     }
     frag.appendChild(copy);
   }
