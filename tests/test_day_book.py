@@ -166,6 +166,28 @@ def test_a_held_slave_is_listed_as_not_copied_on_an_open() -> None:
     assert "untracked" in (outs[TID_S2].reason or "")
 
 
+def test_a_resting_slave_sits_an_open_out_as_a_skip_not_a_problem() -> None:
+    """Dormancy closes a resting bin's terminals, so the slave arrives here disconnected --
+    but that is the rotation working, not a failure: it files as the same deliberate skip
+    a connected resting slave gets, and never toasts."""
+    book = DayBook()
+    book.begin_tick(100.0, [pos()], [])
+    book.add(action(terminal_id=TID_S1), Outcome.DRY_RUN)
+    links = [
+        SlaveLink(
+            cfg=TerminalConfig(terminal_id=TID_S2, role=Role.SLAVE),
+            connected=False,
+            resting=True,
+        ),
+    ]
+    book.end_tick(links, {})
+
+    outs = {o.terminal_id: o for o in book.events()[0].outcomes}
+    assert outs[TID_S2].outcome is Outcome.SKIPPED
+    assert not outs[TID_S2].outcome.problem
+    assert "bin is resting" in (outs[TID_S2].reason or "")
+
+
 def test_a_held_slave_is_not_listed_on_a_close() -> None:
     """It has nothing to close on that ticket that it could be blamed for missing here: its
     copies are dealt with when it comes back."""

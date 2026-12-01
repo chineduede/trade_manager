@@ -36,6 +36,12 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " order. A slave whose bin is resting gets no lot estimate — one quiet"
             " line counts who sits this one out — and when every slave rests, the"
             " panel says so instead of listing lots nobody will trade.",
+            "A resting slave sitting out a trade no longer raises the alarm. Its"
+            " terminal is closed on purpose while its bin waits, but placing a trade"
+            " reported it as “Not copied: it was not connected” — a failure"
+            " toast for a slave doing exactly as told. It now reads as the deliberate"
+            " skip it is (“its bin is resting”), quiet in the log and the"
+            " history, no toast.",
         ),
     ),
     (

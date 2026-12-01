@@ -288,10 +288,19 @@ class DayBook:
                 tid = link.cfg.terminal_id
                 if link.connected or tid in event.slots:
                     continue
-                reason = holds.get(tid) or "it was not connected"
+                if link.resting:
+                    # A resting bin's slave sits the entry out by design -- dormancy may
+                    # even have closed its terminal. That is the plan working, so it is
+                    # filed as the same deliberate skip a connected resting slave gets,
+                    # never as "not connected", which tones and toasts like a failure.
+                    outcome: Outcome = Outcome.SKIPPED
+                    reason = str(SkipReason.BIN_RESTS)
+                else:
+                    outcome = Outcome.NOT_COPIED
+                    reason = holds.get(tid) or "it was not connected"
                 slot = _Slot(
                     tid,
-                    Outcome.NOT_COPIED,
+                    outcome,
                     reason,
                     ts=self._tick_ts,
                     master_ticket=event.head.master_ticket,
