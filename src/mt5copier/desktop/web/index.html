@@ -237,14 +237,17 @@
       </div>
 
       <div id="zones-row">
-        <section aria-label="Master" class="zone" data-zone="master" id="zone-master">
-          <div class="zone-head">
-            <h2>MASTER</h2>
-            <span class="zone-cue">Release to make it the master</span>
-          </div>
-          <div class="zone-cards" id="master-cards"></div>
-          <span class="zone-note" id="master-note"></span>
-        </section>
+        <div id="master-col">
+          <section aria-label="Master" class="zone" data-zone="master" id="zone-master">
+            <div class="zone-head">
+              <h2>MASTER</h2>
+              <span class="zone-cue">Release to make it the master</span>
+            </div>
+            <div class="zone-cards" id="master-cards"></div>
+            <span class="zone-note" id="master-note"></span>
+          </section>
+          <section aria-label="Fleet at a glance" class="glance" id="fleet-glance" hidden></section>
+        </div>
 
         <section aria-label="Slaves" class="zone zone-slaves" data-zone="slaves" id="zone-slaves">
           <div class="zone-head">

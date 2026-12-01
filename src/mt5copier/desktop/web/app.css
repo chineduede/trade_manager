@@ -396,11 +396,33 @@ td .row-btn.more { padding: 0 12px; font-weight: 700; letter-spacing: 1px; }
 .red { color: var(--red); }
 .blue { color: var(--blue); }
 
-/* flex-start, not stretch: the master zone sizes to its card instead of growing a
+/* flex-start, not stretch: the master column sizes to its content instead of growing a
    blank foot to match however many rows of slaves sit beside it (user call 2026-12-01). */
 #zones-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
-#zone-master { flex: 1 1 300px; max-width: 400px; min-width: 0; }
+#master-col { flex: 1 1 300px; max-width: 400px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 #zone-slaves { flex: 2 1 480px; min-width: 0; }
+
+/* The glance panel fills the column's foot below the master card: the fleet's combined
+   numbers and the rotation's headline, read-only — not a .zone, so a card dropped on it
+   lands nowhere. */
+.glance {
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 18px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.glance h2 {
+  margin: 0; font-size: 12.5px; letter-spacing: 0.14em;
+  color: var(--muted); font-weight: 600;
+}
+.glance-row { display: flex; align-items: baseline; gap: 12px; font-size: 13px; }
+.glance-row dt { flex: 0 0 72px; color: var(--muted); font-size: 12px; }
+.glance-row dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glance dl { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.glance-big { font-size: 24px; font-weight: 600; letter-spacing: 0.01em; }
+.glance-float { font-size: 13px; }
+.glance-cap { font-size: 12px; color: var(--muted); }
 .zone {
   background: var(--panel);
   border: 1px solid var(--hairline);
