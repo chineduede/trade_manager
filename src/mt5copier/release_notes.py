@@ -18,6 +18,22 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.3",
+        "2026-12-01",
+        (
+            "The empty column under the MASTER zone now earns its keep: a FLEET panel"
+            " carries the readout the Direct trading card used to squeeze in — which"
+            " bin is live and when the wheel turns, who rests, who is receiving, and"
+            " the connected slaves' combined equity, floating and worst margin. The"
+            " card itself is back to its own story, and a terminal-master profile"
+            " gets the same panel.",
+            "Prices read like prices again. A computed level — a padded target, a"
+            " breakeven trigger — could print its floating-point noise in the book"
+            " (1.5483500000000001); every price the Trading page shows or prefills"
+            " is now trimmed to the number itself.",
+        ),
+    ),
+    (
         "0.2.2",
         "2026-12-01",
         (

@@ -967,32 +967,35 @@ class DesktopApi:
         virtual: dict[str, Any] | None = None
         if cfg.mode is AppMode.TRADING:
             feed_tid = engine.direct_feed()
-            # The rotation's headline rides the master card: which bin is live and how
-            # long it has, so the Terminals page explains its own RESTING pills.
-            doc = self._bin_store.current()
-            rot = doc.rotation
-            glance: dict[str, Any] | None = None
-            if rot.active is not None and rot.active in doc.bins:
-                days_left: int | None = None
-                if rot.activated_at is not None:
-                    gone = (time.time() - rot.activated_at) / 86400.0
-                    days_left = max(0, ceil(doc.period_days - gone))
-                glance = {
-                    "bin": doc.bins[rot.active].name,
-                    "retired": rot.retired,
-                    "daysLeft": days_left,
-                }
             virtual = {
                 "feed": cfg.display_name(feed_tid) if feed_tid is not None else None,
                 "positions": len(engine.direct_positions()),
                 "orders": len(engine.direct_orders()),
-                "rotation": glance,
+            }
+        # The rotation's headline, for the glance panel under the master zone: which
+        # bin is live, how many terminals it holds and how long it has, so the page
+        # explains its own RESTING pills. The bins are the machine's, not the mode's,
+        # so a terminal-master profile gets the same story.
+        doc = self._bin_store.current()
+        rot = doc.rotation
+        glance: dict[str, Any] | None = None
+        if rot.active is not None and rot.active in doc.bins:
+            days_left: int | None = None
+            if rot.activated_at is not None:
+                gone = (time.time() - rot.activated_at) / 86400.0
+                days_left = max(0, ceil(doc.period_days - gone))
+            glance = {
+                "bin": doc.bins[rot.active].name,
+                "terminals": len(doc.bins[rot.active].members),
+                "retired": rot.retired,
+                "daysLeft": days_left,
             }
         return {
             "master": master,
             "virtual": virtual,
             "slaves": slaves,
             "receiving": self._receiving_count()[0],
+            "rotation": glance,
             "detected": detected,
             "parked": parked,
             "dryRun": cfg.dry_run,

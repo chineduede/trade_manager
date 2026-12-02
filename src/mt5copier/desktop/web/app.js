@@ -259,9 +259,9 @@ function enterModify(row) {
     $('chart-title').firstChild.textContent = row.symbol + ' ';
     pollRates();
   }
-  $('m-entry').value = row.open ? '' : String(row.entry);
-  $('m-sl').value = row.sl ? String(row.sl) : '';
-  $('m-tp').value = row.tp ? String(row.tp) : '';
+  $('m-entry').value = row.open ? '' : px(row.entry);
+  $('m-sl').value = row.sl ? px(row.sl) : '';
+  $('m-tp').value = row.tp ? px(row.tp) : '';
   $('mod-notice').textContent = '';
   $('mod-notice').className = 'notice';
   $('ticket').hidden = true;
@@ -297,7 +297,7 @@ function renderModify() {
   lots.textContent = row.lots + ' lots';
   facts.appendChild(lots);
   var at = document.createElement('span');
-  at.textContent = (row.open ? 'in at ' : 'resting at ') + row.entry;
+  at.textContent = (row.open ? 'in at ' : 'resting at ') + px(row.entry);
   facts.appendChild(at);
   if (row.open && row.copies && row.copies.length) {
     var cp = copiesSummary(row);
@@ -755,9 +755,9 @@ function openBookActions(r, anchor) {
   var items = [];
   if (r.open) {
     items.push({
-      name: r.beAt ? 'BE @ ' + r.beAt + ' — armed' : 'BE',
+      name: r.beAt ? 'BE @ ' + px(r.beAt) + ' — armed' : 'BE',
       desc: r.beAt
-        ? 'Once the price touches ' + r.beAt + ', the stop moves to the entry — change or disarm'
+        ? 'Once the price touches ' + px(r.beAt) + ', the stop moves to the entry — change or disarm'
         : 'Move the stop to the entry — now, or once the price touches a level',
       cls: r.beAt ? 'armed' : '',
       fn: function () { breakevenFlow(r); }
@@ -853,10 +853,10 @@ function renderBook() {
     cell(r.symbol, 'sym');
     cell(r.side + (r.kind === 'market' ? '' : ' ' + r.kind), r.side === 'buy' ? 'side-buy' : 'side-sell');
     cell(String(r.lots));
-    cell(String(r.entry));
-    cell(r.sl ? String(r.sl) : '—', r.sl ? '' : 'muted');
-    cell(r.tp ? String(r.tp) : '—', r.tp ? '' : 'muted');
-    cell(r.open ? (r.now === null ? '—' : String(r.now))
+    cell(px(r.entry));
+    cell(r.sl ? px(r.sl) : '—', r.sl ? '' : 'muted');
+    cell(r.tp ? px(r.tp) : '—', r.tp ? '' : 'muted');
+    cell(r.open ? (r.now === null ? '—' : px(r.now))
       : (r.expiresMin === null ? 'GTC' : 'expires ' + r.expiresMin + 'm'), 'muted');
     tr.appendChild(copiesCell(r));
 
@@ -878,7 +878,7 @@ function renderBook() {
     more.setAttribute('aria-label', 'More actions');
     more.setAttribute('aria-haspopup', 'menu');
     more.dataset.tip = r.beAt
-      ? 'Breakeven armed: once the price touches ' + r.beAt
+      ? 'Breakeven armed: once the price touches ' + px(r.beAt)
         + ', the stop moves to the entry. The other actions live here too.'
       : (r.open ? 'The other actions — breakeven, partial close, modify'
                 : 'The other actions — modify');
@@ -1039,7 +1039,7 @@ function breakevenFlow(r) {
   var body = document.createElement('div');
   var p = document.createElement('p');
   p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side
-    + ' — the stop moves to the entry (' + r.entry + ').';
+    + ' — the stop moves to the entry (' + px(r.entry) + ').';
   body.appendChild(p);
   var field = document.createElement('div');
   field.className = 'field';
@@ -1052,7 +1052,7 @@ function breakevenFlow(r) {
   input.autocomplete = 'off';
   input.inputMode = 'decimal';
   input.placeholder = 'now';
-  input.value = r.beAt ? String(r.beAt) : '';
+  input.value = r.beAt ? px(r.beAt) : '';
   field.appendChild(label);
   field.appendChild(input);
   body.appendChild(field);
@@ -1088,7 +1088,7 @@ function exitAtEntryFlow(r) {
   var body = document.createElement('div');
   var p = document.createElement('p');
   p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side
-    + ' — the target moves to the entry (' + r.entry + ') plus the copies’ '
+    + ' — the target moves to the entry (' + px(r.entry) + ') plus the copies’ '
     + 'costs, the same allowance a breakeven stop gets. If the price comes back, the '
     + 'trade is out at nothing lost; the stop stays where it is.';
   body.appendChild(p);
@@ -1438,6 +1438,16 @@ function money(v) {
   return (v < 0 ? '−' : '') + parts.join('.');
 }
 
+// A price for the eye. The doubles the engine computes (a padded target, a breakeven
+// level) carry binary noise — 1.5483500000000001 — and String() prints all of it.
+// Twelve significant digits is finer than any quote and coarser than the noise, so the
+// round-trip prints the price and nothing else. Displays and prefills only; the exact
+// value still goes to the engine.
+function px(v) {
+  if (v === null || v === undefined || !isFinite(v)) return '—';
+  return String(parseFloat(Number(v).toPrecision(12)));
+}
+
 // The honest slave count: '4 of 10 slaves' while bins rest or terminals are down,
 // plain '10 slaves' when every one of them would take the trade.
 function slaveCount(receiving, total) {
@@ -1471,6 +1481,7 @@ function renderTerminals() {
   // With a master card up, the note would pad the zone's foot and push the card out of
   // line with the slave cards beside it; dropping a second terminal explains itself.
   $('master-note').hidden = !!live.master;
+  drawGlance(live);
 
   var sc = $('slave-cards');
   sc.textContent = '';
@@ -1850,40 +1861,8 @@ function virtualCard(live) {
   var feeds = 'feeds ' + slaveCount(live.receiving, live.slaves.length);
   el.appendChild(cardLine('tcard-info',
     feeds + (v.feed ? '' : ' · connect an MT5 slave for prices')));
-
-  // The fleet's one readout: combined equity and floating across the connected
-  // slaves, and the tightest margin — the ten cards' story without reading ten cards.
-  var eq = 0, fl = 0, connected = 0, worst = null;
-  live.slaves.forEach(function (s) {
-    if (s.equity === null || s.equity === undefined) return;
-    connected++;
-    eq += s.equity;
-    if (s.floatingPl !== null && s.floatingPl !== undefined) fl += s.floatingPl;
-    if (s.marginUsed !== null && s.marginUsed !== undefined) {
-      worst = worst === null ? s.marginUsed : Math.max(worst, s.marginUsed);
-    }
-  });
-  if (connected) {
-    el.appendChild(cardLine('tcard-acct',
-      'fleet · ' + connected + ' connected' + (worst ? ' · worst margin ' + Math.round(worst * 100) + '%' : '')));
-    el.appendChild(cardLine('tcard-big mono', money(eq)));
-    var flCls = fl > 0 ? 'green' : fl < 0 ? 'red' : 'muted';
-    el.appendChild(cardLine('tcard-float mono ' + flCls,
-      (fl >= 0 ? '+' : '') + money(fl) + ' floating'));
-  }
-
-  // The rotation's headline, so the RESTING pills beside this card explain themselves.
-  var rot = v.rotation;
-  if (rot) {
-    var resting = 0;
-    live.slaves.forEach(function (s) { if (s.resting) resting++; });
-    var said = 'bin ' + rot.bin + (rot.retired ? ' stopped' : ' live');
-    if (resting) said += ' · ' + resting + ' resting';
-    if (!rot.retired && rot.daysLeft !== null && rot.daysLeft !== undefined) {
-      said += ' · turns in ' + rot.daysLeft + 'd';
-    }
-    el.appendChild(cardLine('tcard-info' + (rot.retired ? ' red' : ''), said));
-  }
+  // The fleet totals and the rotation headline used to ride this card; they moved to
+  // the glance panel below the zone, where the column had dead space to spend.
 
   var go = document.createElement('button');
   go.type = 'button';
@@ -1892,6 +1871,81 @@ function virtualCard(live) {
   go.addEventListener('click', function () { showPage('trading'); });
   el.appendChild(go);
   return el;
+}
+
+// --- the glance panel -----------------------------------------------------------------------
+// The master column's foot used to be dead space whenever the slaves grid ran deeper
+// than the one master card (user call 2026-12-01). The fleet's one readout lives there
+// now: the rotation's headline, who is receiving, and the connected slaves' combined
+// money — the twelve cards' story without reading twelve cards. Read-only, and not a
+// .zone, so a dragged card cannot land on it.
+function glanceRow(dl, label, text, cls) {
+  var row = document.createElement('div');
+  row.className = 'glance-row';
+  var dt = document.createElement('dt');
+  dt.textContent = label;
+  var dd = document.createElement('dd');
+  if (cls) dd.className = cls;
+  dd.textContent = text;
+  dd.title = text; // the row clips to one line; the full sentence survives as the tip
+  row.appendChild(dt);
+  row.appendChild(dd);
+  dl.appendChild(row);
+}
+
+function drawGlance(live) {
+  var g = $('fleet-glance');
+  g.textContent = '';
+  var eq = 0, fl = 0, connected = 0, worst = null, resting = 0;
+  live.slaves.forEach(function (s) {
+    if (s.resting) resting++;
+    if (s.equity === null || s.equity === undefined) return;
+    connected++;
+    eq += s.equity;
+    if (s.floatingPl !== null && s.floatingPl !== undefined) fl += s.floatingPl;
+    if (s.marginUsed !== null && s.marginUsed !== undefined) {
+      worst = worst === null ? s.marginUsed : Math.max(worst, s.marginUsed);
+    }
+  });
+  var rot = live.rotation;
+  // Nothing worth a panel without a master in place and slaves to count; with slaves
+  // the panel always shows — even all-disconnected, "receiving 0 of 3" is the story.
+  var worth = live.hasMaster && (live.slaves.length > 0 || rot);
+  g.hidden = !worth;
+  if (!worth) return;
+
+  var h = document.createElement('h2');
+  h.textContent = 'FLEET';
+  g.appendChild(h);
+
+  var dl = document.createElement('dl');
+  if (rot) {
+    var said = rot.bin + (rot.retired ? ' stopped' : ' live')
+      + ' · ' + rot.terminals + ' terminal' + (rot.terminals === 1 ? '' : 's');
+    if (!rot.retired && rot.daysLeft !== null && rot.daysLeft !== undefined) {
+      said += ' · turns in ' + rot.daysLeft + 'd';
+    }
+    glanceRow(dl, 'bin', said, rot.retired ? 'red' : '');
+    if (resting) {
+      glanceRow(dl, 'resting', resting + ' slave' + (resting === 1 ? ' sits' : 's sit')
+        + ' this turn out');
+    }
+  }
+  glanceRow(dl, 'receiving', slaveCount(live.receiving, live.slaves.length));
+  g.appendChild(dl);
+
+  if (connected) {
+    var moneyBox = document.createElement('div');
+    moneyBox.className = 'glance-money';
+    moneyBox.appendChild(cardLine('glance-big mono', money(eq)));
+    var flCls = fl > 0 ? 'green' : fl < 0 ? 'red' : 'muted';
+    moneyBox.appendChild(cardLine('glance-float mono ' + flCls,
+      (fl >= 0 ? '+' : '') + money(fl) + ' floating'));
+    moneyBox.appendChild(cardLine('glance-cap',
+      'across ' + connected + ' connected'
+      + (worst ? ' · worst margin ' + Math.round(worst * 100) + '%' : '')));
+    g.appendChild(moneyBox);
+  }
 }
 
 // --- the card's hover popover ---------------------------------------------------------------
@@ -6776,7 +6830,7 @@ function wire() {
   $('mod-cancel').addEventListener('click', exitModify);
   $('m-be').addEventListener('click', function () {
     if (S.modRow) {
-      $('m-sl').value = String(S.modRow.entry);
+      $('m-sl').value = px(S.modRow.entry);
       $('mod-notice').textContent = '';
       renderModify();
     }
