@@ -259,9 +259,9 @@ function enterModify(row) {
     $('chart-title').firstChild.textContent = row.symbol + ' ';
     pollRates();
   }
-  $('m-entry').value = row.open ? '' : String(row.entry);
-  $('m-sl').value = row.sl ? String(row.sl) : '';
-  $('m-tp').value = row.tp ? String(row.tp) : '';
+  $('m-entry').value = row.open ? '' : px(row.entry);
+  $('m-sl').value = row.sl ? px(row.sl) : '';
+  $('m-tp').value = row.tp ? px(row.tp) : '';
   $('mod-notice').textContent = '';
   $('mod-notice').className = 'notice';
   $('ticket').hidden = true;
@@ -297,7 +297,7 @@ function renderModify() {
   lots.textContent = row.lots + ' lots';
   facts.appendChild(lots);
   var at = document.createElement('span');
-  at.textContent = (row.open ? 'in at ' : 'resting at ') + row.entry;
+  at.textContent = (row.open ? 'in at ' : 'resting at ') + px(row.entry);
   facts.appendChild(at);
   if (row.open && row.copies && row.copies.length) {
     var cp = copiesSummary(row);
@@ -755,9 +755,9 @@ function openBookActions(r, anchor) {
   var items = [];
   if (r.open) {
     items.push({
-      name: r.beAt ? 'BE @ ' + r.beAt + ' — armed' : 'BE',
+      name: r.beAt ? 'BE @ ' + px(r.beAt) + ' — armed' : 'BE',
       desc: r.beAt
-        ? 'Once the price touches ' + r.beAt + ', the stop moves to the entry — change or disarm'
+        ? 'Once the price touches ' + px(r.beAt) + ', the stop moves to the entry — change or disarm'
         : 'Move the stop to the entry — now, or once the price touches a level',
       cls: r.beAt ? 'armed' : '',
       fn: function () { breakevenFlow(r); }
@@ -853,10 +853,10 @@ function renderBook() {
     cell(r.symbol, 'sym');
     cell(r.side + (r.kind === 'market' ? '' : ' ' + r.kind), r.side === 'buy' ? 'side-buy' : 'side-sell');
     cell(String(r.lots));
-    cell(String(r.entry));
-    cell(r.sl ? String(r.sl) : '—', r.sl ? '' : 'muted');
-    cell(r.tp ? String(r.tp) : '—', r.tp ? '' : 'muted');
-    cell(r.open ? (r.now === null ? '—' : String(r.now))
+    cell(px(r.entry));
+    cell(r.sl ? px(r.sl) : '—', r.sl ? '' : 'muted');
+    cell(r.tp ? px(r.tp) : '—', r.tp ? '' : 'muted');
+    cell(r.open ? (r.now === null ? '—' : px(r.now))
       : (r.expiresMin === null ? 'GTC' : 'expires ' + r.expiresMin + 'm'), 'muted');
     tr.appendChild(copiesCell(r));
 
@@ -878,7 +878,7 @@ function renderBook() {
     more.setAttribute('aria-label', 'More actions');
     more.setAttribute('aria-haspopup', 'menu');
     more.dataset.tip = r.beAt
-      ? 'Breakeven armed: once the price touches ' + r.beAt
+      ? 'Breakeven armed: once the price touches ' + px(r.beAt)
         + ', the stop moves to the entry. The other actions live here too.'
       : (r.open ? 'The other actions — breakeven, partial close, modify'
                 : 'The other actions — modify');
@@ -1039,7 +1039,7 @@ function breakevenFlow(r) {
   var body = document.createElement('div');
   var p = document.createElement('p');
   p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side
-    + ' — the stop moves to the entry (' + r.entry + ').';
+    + ' — the stop moves to the entry (' + px(r.entry) + ').';
   body.appendChild(p);
   var field = document.createElement('div');
   field.className = 'field';
@@ -1052,7 +1052,7 @@ function breakevenFlow(r) {
   input.autocomplete = 'off';
   input.inputMode = 'decimal';
   input.placeholder = 'now';
-  input.value = r.beAt ? String(r.beAt) : '';
+  input.value = r.beAt ? px(r.beAt) : '';
   field.appendChild(label);
   field.appendChild(input);
   body.appendChild(field);
@@ -1088,7 +1088,7 @@ function exitAtEntryFlow(r) {
   var body = document.createElement('div');
   var p = document.createElement('p');
   p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side
-    + ' — the target moves to the entry (' + r.entry + ') plus the copies’ '
+    + ' — the target moves to the entry (' + px(r.entry) + ') plus the copies’ '
     + 'costs, the same allowance a breakeven stop gets. If the price comes back, the '
     + 'trade is out at nothing lost; the stop stays where it is.';
   body.appendChild(p);
@@ -1436,6 +1436,16 @@ function money(v) {
   var parts = Math.abs(v).toFixed(2).split('.');
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
   return (v < 0 ? '−' : '') + parts.join('.');
+}
+
+// A price for the eye. The doubles the engine computes (a padded target, a breakeven
+// level) carry binary noise — 1.5483500000000001 — and String() prints all of it.
+// Twelve significant digits is finer than any quote and coarser than the noise, so the
+// round-trip prints the price and nothing else. Displays and prefills only; the exact
+// value still goes to the engine.
+function px(v) {
+  if (v === null || v === undefined || !isFinite(v)) return '—';
+  return String(parseFloat(Number(v).toPrecision(12)));
 }
 
 // The honest slave count: '4 of 10 slaves' while bins rest or terminals are down,
@@ -6820,7 +6830,7 @@ function wire() {
   $('mod-cancel').addEventListener('click', exitModify);
   $('m-be').addEventListener('click', function () {
     if (S.modRow) {
-      $('m-sl').value = String(S.modRow.entry);
+      $('m-sl').value = px(S.modRow.entry);
       $('mod-notice').textContent = '';
       renderModify();
     }

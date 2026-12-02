@@ -27,6 +27,10 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " the connected slaves' combined equity, floating and worst margin. The"
             " card itself is back to its own story, and a terminal-master profile"
             " gets the same panel.",
+            "Prices read like prices again. A computed level — a padded target, a"
+            " breakeven trigger — could print its floating-point noise in the book"
+            " (1.5483500000000001); every price the Trading page shows or prefills"
+            " is now trimmed to the number itself.",
         ),
     ),
     (
