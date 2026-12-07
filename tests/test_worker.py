@@ -1097,7 +1097,7 @@ def rates_session(rates: list[dict[str, float]] | None) -> tuple[_Session, Rates
     return session, mt5
 
 
-BAR = {"time": 1_700_000_000, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085}
+BAR = {"time": 1_700_000_000, "open": 1.08437, "high": 1.09052, "low": 1.07511, "close": 1.08521}
 
 
 def test_rates_are_read_on_the_resolved_symbol(tmp_path: Path) -> None:
@@ -1108,14 +1108,65 @@ def test_rates_are_read_on_the_resolved_symbol(tmp_path: Path) -> None:
     assert mt5.rates_calls == [("EURUSDm", 5, 0, 2)], "read on the broker's own name"
     assert [c.ts for c in candles] == [1_700_000_000, 1_700_000_060]
     assert (candles[0].open, candles[0].high, candles[0].low, candles[0].close) == (
-        1.08,
-        1.09,
-        1.07,
-        1.085,
+        1.08437,
+        1.09052,
+        1.07511,
+        1.08521,
     )
     assert meta is not None
     assert (meta.digits, meta.point) == (5, 0.0001)
     assert meta.value_per_unit == pytest.approx(100_000.0), "the loss-side tick value per 1.0"
+
+
+def test_rates_meta_never_claims_finer_than_the_bars_print(tmp_path: Path) -> None:
+    # BrightFunded's EURJPY in miniature: the catalog stamps digits=5 and point=1e-5 on a
+    # pair whose every price lands on 0.001. Taken at face value, the ticket called a
+    # 22.5-pip stop "2250 pips" and the axis printed 174.37200; the bars say what the
+    # broker actually prints, and the meta must not claim finer.
+    mt5 = RatesMT5(
+        rates=[
+            {
+                "time": 1_700_000_000,
+                "open": 174.353,
+                "high": 174.372,
+                "low": 174.128,
+                "close": 174.355,
+            },
+            {"time": 1_700_000_060, "open": 174.355, "high": 174.47, "low": 174.3, "close": 174.46},
+        ],
+        names=("EURJPYm",),
+        ticks={"EURJPYm": FakeTick(bid=174.372, ask=174.379)},
+        symbol_info_data={
+            "EURJPYm": FakeSymbolInfo(
+                name="EURJPYm",
+                digits=5,
+                point=0.00001,
+                trade_tick_size=0.00001,
+                trade_tick_value_loss=0.0062353,
+            )
+        },
+    )
+    session = _Session(mt5, Path("x.exe"))
+    session.connect()
+    got = session.read_rates(RatesRequest(symbol="EURJPY", timeframe=5, count=2, symbol_suffix="m"))
+    assert not isinstance(got, str)
+    _, meta = got
+    assert meta is not None
+    assert (meta.digits, meta.point) == (3, 0.001), "capped at the bars' own precision"
+    assert meta.value_per_unit == pytest.approx(623.53), (
+        "money math keeps the broker's real tick value"
+    )
+
+
+def test_rates_meta_keeps_the_claim_when_a_bar_prints_float_dust(tmp_path: Path) -> None:
+    # A value whose shortest spelling is long (0.1 + 0.2 = 0.30000000000000004) reads as
+    # deep precision: the cap narrows only on clean evidence, so dust leaves the claim alone.
+    dusty = {"time": 1_700_000_000, "open": 1.08, "high": 1.09, "low": 1.07, "close": 0.1 + 0.2}
+    session, _ = rates_session([dusty])
+    got = session.read_rates(RatesRequest(symbol="EURUSD", timeframe=5, count=1, symbol_suffix="m"))
+    assert not isinstance(got, str)
+    _, meta = got
+    assert meta is not None and meta.digits == 5
 
 
 def test_rates_for_a_symbol_the_broker_lacks_answer_why(tmp_path: Path) -> None:
@@ -1167,7 +1218,7 @@ def test_the_worker_loop_answers_a_rates_request(tmp_path: Path) -> None:
     assert not thread.is_alive(), "worker did not stop"
     answer = next(item for item in collected if isinstance(item, RatesResult))
     assert answer.error is None and answer.symbol == "EURUSD" and answer.timeframe == 5
-    assert [c.close for c in answer.candles] == [1.085]
+    assert [c.close for c in answer.candles] == [1.08521]
     assert answer.meta is not None and answer.meta.digits == 5, "the pricing facts ride along"
 
 

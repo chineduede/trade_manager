@@ -18,6 +18,17 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.3",
+        "2026-12-07",
+        (
+            "A broker's inflated precision no longer leaks into the ticket. Some"
+            " catalogs stamp 5 digits on a JPY pair whose every price lands on 0.001"
+            " — the chart axis read 174.37200 and a 22.5-pip stop read “2250 pips”."
+            " The chart's own bars now cap the claimed precision, so the axis, the"
+            " bid/ask line and the pip arithmetic all speak the pair's real grid.",
+        ),
+    ),
+    (
         "0.2.2",
         "2026-12-01",
         (

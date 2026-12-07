@@ -551,7 +551,8 @@ class _Session:
         """The last ``req.count`` bars of one clean symbol, oldest first, with the symbol's
         pricing facts read in the same pass -- or why they will not read. Resolution is the
         watch's own (:meth:`_resolve_watch`), so the chart shows exactly the instrument the
-        quotes feeding the book are read from."""
+        quotes feeding the book are read from. The facts' claimed precision is capped by
+        the precision the bars themselves print (:func:`_printed_decimals`)."""
         available = self.symbol_names()
         if not available:
             return "the broker's symbol list would not read"
@@ -598,6 +599,24 @@ class _Session:
             )
             for row in rows
         )
+        if meta is not None and candles and meta.digits > 0:
+            # Some brokers stamp more digits on a symbol than its prices ever use:
+            # BrightFunded's EURJPY claims digits=5, point=1e-5, while every quote lands
+            # on 0.001. Taken at face value that prints the axis as 174.37200 and calls
+            # a 22.5-pip stop "2250 pips". The bars are the broker's own record of what
+            # actually prints, so the meta never claims finer than they do; an honest
+            # catalog shows its full depth in the bars and passes through untouched.
+            seen = 1
+            for candle in candles:
+                for value in (candle.open, candle.high, candle.low, candle.close):
+                    seen = max(seen, _printed_decimals(value))
+                if seen >= meta.digits:
+                    break
+            if seen < meta.digits:
+                point = meta.point
+                if 0 < point < 10.0**-seen:
+                    point = 10.0**-seen
+                meta = SymbolMeta(digits=seen, point=point, value_per_unit=meta.value_per_unit)
         return candles, meta
 
     def poll(self, terminal_id: str, seq: int, attempts: int) -> Snapshot:
@@ -1007,6 +1026,20 @@ def _opt_int(obj: object, name: str) -> int | None:
         return None if value is None else int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _printed_decimals(value: float) -> int:
+    """How many decimals the shortest faithful spelling of ``value`` carries.
+
+    ``repr`` of a float is the shortest string that round-trips, so a price the broker
+    stored as 174.353 answers 3 even though the double underneath it is not exact. A value
+    whose spelling is not a plain decimal -- scientific notation, or binary dust from
+    arithmetic -- answers deep: the caller only ever narrows a claim on clean evidence."""
+    text = repr(value)
+    if "e" in text or "E" in text:
+        return 17
+    _, dot, frac = text.partition(".")
+    return 0 if not dot or frac == "0" else len(frac)
 
 
 def run_worker(
