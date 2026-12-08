@@ -37,8 +37,13 @@ POSTURES = ("normal", "conservative")
 home of phase-2 and funded accounts; the rebinner (phase 3) never mixes postures."""
 
 PERIOD_MIN, PERIOD_MAX, PERIOD_DEFAULT = 3, 30, 7
-"""Days one bin stays live. The boundary is advisory -- the page says "due" and the
-person clicks; nothing rotates by itself."""
+"""Days one bin stays live. By default the boundary is advisory -- the page says "due"
+and the person clicks; with auto handover on, the engine makes the same move itself."""
+
+WAKE_GRACE_S = 120.0
+"""How long a two-phase activation waits for a waking bin's terminals before going
+live with whoever connected; a straggler is named and anchored on first sight. Shared
+by the page's click and the engine's auto handover, so both wake the same way."""
 
 STOP_MAX, STOP_DEFAULT = 50.0, 3.0
 """The per-bin period stop: the live bin retires when its aggregate equity falls this
@@ -109,6 +114,12 @@ class BinsDoc:
     """Phase 5: a resting account whose book is flat keeps no terminal running -- the
     engine stops its worker and spawns it again at wake or activation. Off restores
     always-on terminals."""
+    auto_handover: bool = False
+    """Opt-in: when the live bin's period is up, the engine hands over by itself -- to
+    the most idle resting bin, at the outgoing bin's next flat moment, through the same
+    gates the click runs. Off (the default) keeps the handover a person's click, the
+    page advising. A stop is never resumed by itself either way: the breaker's
+    cooldown-and-confirm stays a person's deliberate act."""
     pool: frozenset[str] = frozenset()
     """Accounts flagged "joins the rotation" from their own page before any bin holds
     them: the setup flow pre-picks these, and the self-maintaining binner (phase B)
@@ -175,6 +186,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
     stop_pct = STOP_DEFAULT
     cooldown = COOLDOWN_DEFAULT
     dormancy = True
+    auto_handover = False
     rotation = Rotation()
     pool: frozenset[str] = frozenset()
     joins_raw: list[tuple[str, str, float]] = []
@@ -211,6 +223,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
             if isinstance(rest, int) and not isinstance(rest, bool):
                 cooldown = min(COOLDOWN_MAX, max(0, rest))
             dormancy = row.get("dormancy") is not False
+            auto_handover = row.get("auto_handover") is True
             continue
         if key == _ROTATION:
             active = row.get("active")
@@ -281,6 +294,7 @@ def _parse(rows: dict[str, object]) -> BinsDoc:
         stop_pct=stop_pct,
         cooldown_days=cooldown,
         dormancy=dormancy,
+        auto_handover=auto_handover,
         pool=pool,
         joins=joins,
         proposal=proposal,
@@ -612,6 +626,7 @@ class BinStore:
             "stop_pct": doc.stop_pct,
             "cooldown_days": doc.cooldown_days,
             "dormancy": doc.dormancy,
+            "auto_handover": doc.auto_handover,
         }
 
     def set_period(self, days: int) -> str | None:
@@ -620,6 +635,14 @@ class BinStore:
         with self._db.change(shared_db.BINS):
             row = self._config_row(self._read())
             row["period_days"] = days
+            self._db.put("bins", _CONFIG, row)
+        self._stamp = None
+        return None
+
+    def set_auto_handover(self, on: bool) -> str | None:
+        with self._db.change(shared_db.BINS):
+            row = self._config_row(self._read())
+            row["auto_handover"] = bool(on)
             self._db.put("bins", _CONFIG, row)
         self._stamp = None
         return None

@@ -25,8 +25,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import ownership, role_actions
-from .bins import BinsDoc, BinStore
+from . import binner, ownership, role_actions
+from .bins import WAKE_GRACE_S, BinsDoc, BinStore
 from .breakeven import (
     breakeven_level,
     buffer_distance,
@@ -58,7 +58,7 @@ from .ctrader.worker import run_ctrader_worker
 from .day_book import DayBook, MasterEvent, Outcome, SlaveOutcome
 from .discovery import discover_terminals
 from .guards import NO_VERDICT, GuardBook, GuardReport, GuardsDoc, Verdict
-from .guards.book import CloseAct, NewsAct
+from .guards.book import CloseAct, NewsAct, last_fills
 from .history import ORPHANED, GuardAction, HistoryStore, Step, Trade, step_for
 from .logging_setup import get_logger
 from .news import NewsCalendar
@@ -2241,6 +2241,8 @@ class Engine:
                 doc = self._bins.current()
             if doc.joins and self._apply_joins(doc):
                 doc = self._bins.current()
+            if self._auto_handover(doc):
+                doc = self._bins.current()
             rot = doc.rotation
             if rot.active is not None and not rot.retired and rot.waking is None:
                 self._late_anchors(doc)
@@ -2395,6 +2397,94 @@ class Engine:
         else:
             log.info("bin %r is live: all %d member(s) connected", b.name, len(b.members))
         return True
+
+    def _auto_handover(self, doc: BinsDoc) -> bool:
+        """The handover's opt-in automatic half: when the live bin's period is up, make
+        exactly the move the page advises -- activate the most idle resting bin -- and
+        only through the click's own gates. The outgoing book must read flat right now
+        (ignorance is not flatness; a dormant terminal's book is flat by construction),
+        a bin with sleeping terminals is woken first and flips live the two-phase way,
+        and a *stopped* wheel is never resumed: the breaker's cooldown-and-confirm
+        stays a person's deliberate act. Until the gates pass, nothing happens and
+        nothing nags -- the next tick simply looks again, which is what "at a flat
+        moment" means. Returns whether a handover or wake was begun. Caller holds the
+        lock."""
+        rot = doc.rotation
+        if not doc.auto_handover or rot.active is None or rot.retired or rot.waking is not None:
+            return False
+        now = time.time()
+        if rot.activated_at is None or now - rot.activated_at < doc.period_days * 86400.0:
+            return False
+        accounts: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                accounts[key] = cfg.terminal_id
+        out = doc.bins.get(rot.active)
+        if out is not None:
+            for key in out.members:
+                tid = accounts.get(key)
+                if tid is None:
+                    # Another profile's terminal: the flip's own reading (_finish_wake)
+                    # -- this engine cannot see it and does not block on it.
+                    continue
+                open_ = self._slave_book_open(tid)
+                if open_ is True:
+                    return False
+                if open_ is None and not self._bin_dormant(tid, doc):
+                    return False
+        nxt = self._most_idle_bin(doc, now)
+        if nxt is None:
+            return False
+        b = doc.bins[nxt]
+        asleep = [k for k in b.members if k in accounts and self._bin_dormant(accounts[k], doc)]
+        if asleep:
+            why = self._bins.begin_wake(nxt, now + WAKE_GRACE_S)
+            if why is not None:
+                log.warning("auto handover could not wake bin %r: %s", b.name, why)
+                return False
+            log.info(
+                "the period is up: handing over to bin %r by itself -- %d terminal(s) "
+                "waking first, the wheel resting meanwhile",
+                b.name,
+                len(asleep),
+            )
+            return True
+        equity: dict[str, float] = {}
+        for key in b.members:
+            tid = accounts.get(key)
+            got = self._slave_fresh_equity(tid) if tid is not None else None
+            if got is not None:
+                equity[key] = got
+        why = self._bins.activate(nxt, equity, now)
+        if why is not None:
+            # A race with another window's click or another profile's engine: the
+            # store re-validated and refused; the next tick reads the fresher truth.
+            log.warning("auto handover could not activate bin %r: %s", b.name, why)
+            return False
+        log.info(
+            "the period is up: bin %r is live by itself (auto handover), %d member(s)",
+            b.name,
+            len(b.members),
+        )
+        return True
+
+    def _most_idle_bin(self, doc: BinsDoc, now: float) -> str | None:
+        """Who trades next: the Rotation banner's own answer, from the same ordering
+        -- most idle resting bin first, idleness being days since the account's last
+        recorded fill. The ordering weighs nothing else, so the stand-in facts carry
+        only that. Caller holds the lock."""
+        fills = last_fills()
+        facts: dict[str, binner.AccountFacts] = {}
+        for b in doc.bins.values():
+            for key in b.members:
+                ts = fills.get(key)
+                days = max(0, int((now - ts) // 86400.0)) if ts is not None else None
+                facts[key] = binner.AccountFacts(
+                    key=key, firm="", stage=1, value=0.0, days_idle=days
+                )
+        order = binner.ordering(doc.bins, facts, doc.rotation.active)
+        return order[0] if order else None
 
     def dormant_accounts(self) -> set[str]:
         """The accounts whose terminals this engine keeps closed right now (phase 5):
