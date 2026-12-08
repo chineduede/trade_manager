@@ -37,6 +37,43 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "A breakeven price can be armed on any copy — the master-managed"
             " included — and arming one on a direct ticket is refused up front if"
             " some copy's costs could never survive it, naming that account.",
+            "The book's row actions are two buttons, always the same two: Close and"
+            " Modify. The ⋯ menu is gone — Modify opens a small flow that starts"
+            " from intent: Breakeven, Take partials, or Modify SL / TP. Breakeven"
+            " offers now, at a price, or TP breakeven, and then a partial as its"
+            " next step; a partial offers banking the rest to breakeven right"
+            " after. Either way one Do it fires the lot — the slice leaves first,"
+            " at the market, then the stop or the target moves — and each step"
+            " answers with its own toast. Modify SL / TP closes the dialog and"
+            " hands the trade to the chart panel, draggable lines and all, as"
+            " before.",
+            "An armed breakeven now reads as a tag, not as button text. The new"
+            " Tags column carries “BE @ level” beside the trade, so the buttons"
+            " never change size or words — and later states have a column to land"
+            " in.",
+            "TP breakeven is now best effort, all the way down. The card greys"
+            " out on a trade in profit — the price is already past the entry, so"
+            " a target there could never rest; the stop movers protect it"
+            " instead. And because every copy quotes its own broker, each one"
+            " gets the exit however its feed allows: a copy whose price is still"
+            " short of the level has its target parked there; one whose price has"
+            " already passed it is closed at market — the exit the target was"
+            " for, taken directly; and a broker refusing the target as too close"
+            " to the market is asked again until the price moves away or across."
+            " The same rule holds at the top: asked for TP breakeven on a feed"
+            " already past the level, the app closes the trade at breakeven or"
+            " better instead of refusing.",
+            "The Tags column now tells a trade's story: partial for a slice"
+            " closed early, BE once the stop sits at or past the entry, TP @ BE"
+            " while the target waits at the entry, and SL moved / TP moved for"
+            " levels moved by hand. Tags survive a restart and die with the"
+            " trade.",
+            "The Copies column is gone. The ticket itself is the fold now: click"
+            " it and the copies unfold right under the row with their own live"
+            " numbers — side, lots, open, now, stop, target, R, swap, P/L and"
+            " breakeven, the same figures the terminal detail page shows — each"
+            " live copy's terminal a link to its page. The old summary"
+            " (“2 live · 1 closed”) lives in the ticket's tip.",
         ),
     ),
     (

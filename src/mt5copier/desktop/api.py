@@ -175,7 +175,12 @@ def _ok(message: str) -> dict[str, Any]:
 
 
 def _position_row(
-    p: Position, bid: float | None, ask: float | None, copies: list[dict[str, Any]], be_at: float
+    p: Position,
+    bid: float | None,
+    ask: float | None,
+    copies: list[dict[str, Any]],
+    be_at: float,
+    tags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     now = None
     if bid is not None and ask is not None:
@@ -193,10 +198,49 @@ def _position_row(
         "now": now,
         # An armed breakeven: the price that, once touched, moves the stop to the entry.
         "beAt": be_at,
+        # What the trade has been through since it opened -- partial, be, sl, tp, tpbe --
+        # from the book's own record, rendered as tag chips beside the armed breakeven.
+        "tags": list(tags),
         # The ticket is intent; this is what still stands behind it on the slaves,
         # from engine.direct_copy_status: per copy, live / closed / unknown.
         "copies": copies,
     }
+
+
+def _copy_stats(engine: Engine) -> dict[tuple[str, int], dict[str, Any]]:
+    """Per ``(terminal id, slave ticket)``: one live copy's numbers for the book's dropdown
+    -- side, lots, open, now, levels, R, swap, P/L, breakeven -- derived exactly as the
+    terminal detail page derives its positions table (:func:`_ov_position_row`), so the
+    dropdown under a book row and that page tell one story. Only slaves with a readable
+    snapshot contribute; a closed or unverifiable copy is simply absent, and the dropdown
+    says what it can from the copy's state alone."""
+    out: dict[tuple[str, int], dict[str, Any]] = {}
+    masters = engine.direct_positions()
+    for view in engine.views():
+        tcfg = view.cfg
+        if tcfg.role is not Role.SLAVE or view.snapshot is None:
+            continue
+        copies = engine.open_copies(tcfg.terminal_id)
+        if not copies:
+            continue
+        rows = position_rows(
+            view.snapshot,
+            is_master=False,
+            copies=copies,
+            master_positions=masters,
+        )
+        if rows is None:
+            continue
+        by_ticket = {
+            c.slave_ticket: c for c in copies if c.slave_ticket is not None and not c.resting
+        }
+        for r in rows:
+            if r.master_ticket is None:
+                continue
+            out[(tcfg.terminal_id, r.ticket)] = _ov_position_row(
+                r, by_ticket.get(r.ticket), tcfg, is_slave=True
+            )
+    return out
 
 
 def _order_row(o: PendingOrder, now: float) -> dict[str, Any]:
@@ -502,7 +546,17 @@ class DesktopApi:
             if p.symbol not in quotes:
                 quotes[p.symbol] = engine.direct_quote(p.symbol)
         statuses = engine.direct_copy_status()
+        # Each live copy's own numbers ride on its status entry, for the dropdown the
+        # book row unfolds into; a copy without them shows its state and dashes.
+        copy_stats = _copy_stats(engine)
+        for entries in statuses.values():
+            for s in entries:
+                if s["state"] == "live" and s["ticket"] is not None:
+                    detail = copy_stats.get((s["tid"], s["ticket"]))
+                    if detail is not None:
+                        s["stats"] = detail
         breakevens = engine.direct_breakevens()
+        tag_map = engine.direct_tags()
         rows = [
             _position_row(
                 p,
@@ -510,6 +564,7 @@ class DesktopApi:
                 quotes[p.symbol].ask if quotes[p.symbol] else None,
                 statuses.get(p.ticket, []),
                 breakevens.get(p.ticket, 0.0),
+                tag_map.get(p.ticket, ()),
             )
             for p in positions
         ]
@@ -722,13 +777,23 @@ class DesktopApi:
         """Move a direct position's target to a breakeven exit: the way out of a trade
         whose reason has gone -- a price that comes back to the entry takes it out at
         nothing lost. Each copy rests at its own fill plus its own costs; the ticket's
-        target sits at the farthest of those levels. The stop stays."""
+        target sits at the farthest of those levels. The stop stays. Best effort all
+        the way down: a feed already at or past the farthest level means the engine
+        closes the position outright, and a copy whose own broker's price is past its
+        level is closed at market by its worker."""
         ticket = int(ticket)
         why = self._engine.direct_exit_at_entry(ticket)
         if why is not None:
             return _no(why)
-        tp = next((p.tp for p in self._engine.direct_positions() if p.ticket == ticket), 0.0)
-        at = f" at {tp:g}" if tp else ""
+        p = next((p for p in self._engine.direct_positions() if p.ticket == ticket), None)
+        if p is None:
+            # The feed had already reached the level, so the engine took the exit the
+            # target was for: closed, at breakeven or better.
+            return _ok(
+                f"#{ticket} was already at its breakeven level, so it was closed at "
+                "market -- out at nothing lost. Every copy follows."
+            )
+        at = f" at {p.tp:g}" if p.tp else ""
         return _ok(
             f"#{ticket}'s target now waits{at}: back to the entry and it is "
             "out at nothing lost, each copy at its own cost-covered level."

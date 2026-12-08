@@ -422,6 +422,14 @@ class Executor:
         The symbol is read from the **terminal**, for the same reason the close volume is: our
         record is the master's spelling put through a prefix/suffix, while the position knows
         what it actually is.
+
+        A ``tp_exit`` target gets the best effort the feeds' differences demand: each slave
+        quotes its own broker, so the same breakeven level can be ahead of one copy's price
+        and behind another's. A copy whose own closing price is at or past the level is
+        closed at market -- that *is* the breakeven exit, taken directly -- and a refusal
+        over the broker's minimum stop distance (the price very close to the level, but not
+        past it) is reported transient, so the level is tried again instead of standing
+        refused while the copy sits unprotected.
         """
         if cmd.slave_ticket is None:
             return self._fail(cmd, error="no slave ticket recorded for this copy")
@@ -449,11 +457,16 @@ class Executor:
                 target_gone=True,
                 attempts=0,
             )
-        symbol = live[0]
+        symbol, direction, _ = live
         if cmd.tp_net_rr:
             facts = self._session.symbol_facts(symbol)
             if facts is not None:
                 cmd = self._net_rr_target(cmd, symbol, facts)
+
+        if cmd.tp_exit and cmd.tp:
+            closed = self._tp_exit_close(cmd, symbol, direction)
+            if closed is not None:
+                return closed
 
         request = {
             "action": int(TradeAction.SLTP),
@@ -464,7 +477,57 @@ class Executor:
             "sl": float(cmd.sl),
             "tp": float(cmd.tp),
         }
-        return self._send_modification(cmd, request, symbol, f"sl {cmd.sl:g} tp {cmd.tp:g}")
+        result = self._send_modification(cmd, request, symbol, f"sl {cmd.sl:g} tp {cmd.tp:g}")
+        if cmd.tp_exit and cmd.tp and not result.ok and result.retcode == Retcode.INVALID_STOPS:
+            # The price may have crossed the level between the pre-check and the send --
+            # that is this exact refusal -- so look once more before deciding anything.
+            closed = self._tp_exit_close(cmd, symbol, direction)
+            if closed is not None:
+                return closed
+            # Not past it, just inside the broker's minimum distance. For an ordinary
+            # modify this refusal is final; for a breakeven exit it is a moment, and the
+            # moment ends when the price moves either way: away, and the level rests, or
+            # across, and the copy is closed above.
+            return replace(
+                result,
+                retryable=True,
+                error=f"{result.error}; the breakeven target will be tried again",
+            )
+        return result
+
+    def _tp_exit_close(
+        self, cmd: OrderCommand, symbol: str, direction: PositionType
+    ) -> OrderResult | None:
+        """Close the copy whose own feed is at or past its breakeven target, else None.
+
+        None means the modify should proceed: the price is still short of the level, or
+        there is no tick to judge by (the broker then judges the modify itself). The result
+        keeps the command's own op with ``closed_instead`` set, so the engine's correlation
+        keys match and the ledger books a close rather than levels."""
+        quote = self._session.tick(symbol)
+        if quote is None:
+            return None
+        buy = direction is PositionType.BUY
+        closing = quote[0] if buy else quote[1]
+        if not (closing >= cmd.tp if buy else closing <= cmd.tp):
+            return None
+        log.info(
+            "#%s on %s: the price %g is already at the breakeven target %g; "
+            "closing the copy at market instead",
+            cmd.master_ticket,
+            symbol,
+            closing,
+            cmd.tp,
+        )
+        result = self._close_or_reduce(replace(cmd, op=ActionKind.CLOSE, close_fraction=None))
+        result = replace(result, op=cmd.op)
+        if result.ok:
+            result = replace(
+                result,
+                closed_instead=True,
+                outcome="at the breakeven level; closed at market instead",
+            )
+        return result
 
     def _to_breakeven(self, cmd: OrderCommand) -> OrderResult:
         """Move the master's own stop to breakeven: past its entry by its round-turn commission

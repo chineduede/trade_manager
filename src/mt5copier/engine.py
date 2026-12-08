@@ -1686,11 +1686,20 @@ class Engine:
             if quote is not None:
                 price = quote[0] if p.type is PositionType.BUY else quote[1]
                 if (price - far) * sign >= 0:
-                    return (
-                        f"#{ticket} is already at or past {far:g}, the entry plus its "
-                        "costs; close it instead to keep what it holds"
-                    )
-            why = book.modify_position(ticket, p.sl, far)
+                    # The feed is already at or past the farthest level, so the exit the
+                    # target was for is available right now -- a target the price has
+                    # passed could never rest anyway. Best effort means taking it: close,
+                    # at breakeven or better, and every copy follows at its own market.
+                    why = book.close_position(ticket)
+                    if why is None:
+                        log.info(
+                            "direct: #%s was already at its breakeven level %g; "
+                            "closed at market instead of parking the target",
+                            ticket,
+                            far,
+                        )
+                    return why
+            why = book.modify_position(ticket, p.sl, far, tp_breakeven=True)
             if why is not None:
                 return why
             # Rest each copy at its own level while the ticket's target sits at the far
@@ -1704,6 +1713,13 @@ class Engine:
         with self._lock:
             book = self._virtual
             return book.breakevens() if book is not None else {}
+
+    def direct_tags(self) -> dict[int, tuple[str, ...]]:
+        """What each open direct position has been through -- partials, breakeven, moved
+        levels -- by ticket, for the table's tag chips; empty outside trading mode."""
+        with self._lock:
+            book = self._virtual
+            return book.tags() if book is not None else {}
 
     def close_direct(self, ticket: int) -> str | None:
         with self._lock:
@@ -3052,6 +3068,14 @@ class Engine:
             and action.kind
             in (ActionKind.OPEN, ActionKind.PLACE, ActionKind.MODIFY_SLTP, ActionKind.MODIFY_ORDER)
         )
+        # A target parked as a breakeven exit licenses the worker's best effort: the flag
+        # rides the command because only the worker can read this slave's own price, and
+        # only this book knows the target's intent.
+        tp_exit = (
+            self._virtual is not None
+            and action.kind is ActionKind.MODIFY_SLTP
+            and self._virtual.tp_breakeven(action.master_ticket)
+        )
         cmd = OrderCommand(
             command_id=command_id,
             op=action.kind,
@@ -3092,6 +3116,7 @@ class Engine:
             allow_live=cfg.allow_live_trading,
             constraints=constraints,
             tp_net_rr=tp_net_rr,
+            tp_exit=tp_exit,
             # Only while the pad is live: a slave switched to plain targets re-sends the
             # ticket's own and belief forgets the pad with it.
             padded_tp=action.padded_tp if tp_net_rr else 0.0,

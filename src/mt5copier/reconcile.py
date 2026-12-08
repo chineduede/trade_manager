@@ -1997,6 +1997,20 @@ class CopyLedger:
                 slave_volume=remaining,
             )
         elif result.op in (ActionKind.MODIFY_SLTP, ActionKind.MODIFY_ORDER):
+            if result.closed_instead:
+                # A breakeven-exit target this copy's own feed had already passed: the
+                # worker took the exit directly and closed it at market. The master's trade
+                # keeps running, so the ticket is excluded exactly as a guard's close is --
+                # without that, the next diff would copy it afresh.
+                log.info(
+                    "#%s on %s: its own price was already past the breakeven target, "
+                    "so the copy was closed at market",
+                    result.master_ticket,
+                    result.terminal_id[:8],
+                )
+                self._store.forget(result.terminal_id, result.master_ticket)
+                self._excluded.setdefault(result.terminal_id, set()).add(result.master_ticket)
+                return
             if result.target_gone:
                 # Reported ok because there was nothing left to get wrong, not because the
                 # levels landed -- there was nothing to land them on. Writing them would

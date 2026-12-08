@@ -299,7 +299,10 @@ def test_exit_at_entry_refuses_a_stop_already_past_the_entry(engine: Engine) -> 
     assert why is not None and "cannot lose" in why
 
 
-def test_exit_at_entry_refuses_a_trade_already_past_the_level(engine: Engine) -> None:
+def test_exit_at_entry_past_the_level_closes_at_market_instead(engine: Engine) -> None:
+    """Best effort: a feed already at or past the level means the exit the target was for
+    is available right now, so the engine takes it rather than refusing -- a target the
+    price has passed could never rest anyway."""
     feed(engine, EURUSD_QUOTE)
     engine.virtual_tick()  # baseline
     engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
@@ -307,8 +310,92 @@ def test_exit_at_entry_refuses_a_trade_already_past_the_level(engine: Engine) ->
     _give_the_copy_costs(engine)
     feed(engine, Quote(symbol="EURUSD", bid=1.09000, ask=1.09020), seq=2)
     engine.virtual_tick()
-    why = engine.direct_exit_at_entry(1)
-    assert why is not None and "close it instead" in why
+    assert engine.direct_exit_at_entry(1) is None
+    assert not engine.direct_positions()
+    engine.virtual_tick()
+    assert ActionKind.CLOSE in kinds(engine)
+
+
+def test_exit_at_entry_tags_the_ticket_and_flags_the_copies_commands(engine: Engine) -> None:
+    """The parked target is intent, not a price of the person's own: the book tags it
+    ``tpbe``, the row shows it, and the flag is what licenses each worker's best effort."""
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 1.09500)
+    engine.virtual_tick()
+    _give_the_copy_costs(engine)
+    assert engine.direct_exit_at_entry(1) is None
+    assert "tpbe" in engine.direct_tags()[1]
+    assert engine._virtual is not None and engine._virtual.tp_breakeven(1)
+    # A target the person then moves by hand is a price again: the mark clears.
+    assert engine.modify_direct(1, 1.08000, 1.09800) is None
+    assert not engine._virtual.tp_breakeven(1)
+    tags = engine.direct_tags()[1]
+    assert "tp" in tags and "tpbe" not in tags
+
+
+def test_the_book_tags_partials_and_breakeven(engine: Engine) -> None:
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
+    engine.virtual_tick()
+    assert engine.partial_close_direct(1, 50.0) is None
+    assert engine.direct_tags()[1] == ("partial",)
+    # A stop moved to the entry reads as breakeven, not as an ordinary stop move.
+    assert engine.modify_direct(1, 1.08520, 0.0) is None
+    tags = engine.direct_tags()[1]
+    assert "be" in tags and "sl" not in tags
+    # Tags die with the position.
+    assert engine.close_direct(1) is None
+    assert engine.direct_tags() == {}
+
+
+def test_copy_stats_carries_the_live_numbers_for_the_books_dropdown(engine: Engine) -> None:
+    """The book row unfolds into its copies' own figures -- side, lots, open, now, R, swap,
+    P/L -- derived from the slave's snapshot the same way the detail page derives them."""
+    from mt5copier.desktop.api import _copy_stats
+    from mt5copier.protocol import PositionLive
+
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 1.09500)
+    engine.virtual_tick()
+    # The dry run's copy never landed on a broker; give it the slave ticket and the
+    # snapshot a real fill would have left behind.
+    engine._ledger._store.update(SLAVE, 1, slave_ticket=901, slave_volume=0.5)
+    engine._snapshots[SLAVE] = Snapshot(
+        terminal_id=SLAVE,
+        state=WorkerState.CONNECTED,
+        seq=3,
+        balance=10_000.0,
+        open_positions=(
+            Position(
+                ticket=901,
+                symbol="EURUSD",
+                type=PositionType.BUY,
+                volume=0.5,
+                price_open=1.08520,
+                sl=1.08000,
+                tp=1.09500,
+                time=1_700_000_000,
+            ),
+        ),
+        live_positions=(PositionLive(ticket=901, price_current=1.08700, profit=90.0, swap=-1.5),),
+        pending_orders=(),
+        quotes=(EURUSD_QUOTE,),
+    )
+    engine._received_at[SLAVE] = time.monotonic()
+
+    stats = _copy_stats(engine)
+    row = stats[(SLAVE, 901)]
+    assert row["side"] == "buy" and row["lots"] == 0.5
+    assert row["open"] == 1.08520 and row["now"] == 1.08700
+    assert row["profit"] == 90.0 and row["swap"] == -1.5
+    assert row["rNow"] == pytest.approx(0.35) and row["rTarget"] == pytest.approx(1.88)
+    assert row["copyOf"] == 1, "named after the master ticket, so the page can group it"
+    # And the status the dropdown pairs it with calls the copy live.
+    (status,) = engine.direct_copy_status()[1]
+    assert status["state"] == "live" and status["ticket"] == 901
 
 
 # --- breakeven lands on each copy's own fill ---------------------------------------------------
