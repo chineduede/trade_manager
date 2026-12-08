@@ -19,7 +19,7 @@ from .paths import version_seen_path
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "0.2.3",
-        "2026-12-01",
+        "2026-12-08",
         (
             "The rotation can now turn the wheel itself. A tick in the Period dialog"
             " (off by default) hands over when the period is up — to the most idle"
@@ -27,17 +27,14 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " first — through exactly the gates your click runs. A stopped wheel is"
             " never resumed by itself: the breaker's cooldown and are-you-sure stay"
             " yours.",
-            "The FLEET panel says when the wheel waits on you. The moment the period"
-            " is up, a rotate line appears on the Terminals page — “period is up —"
-            " activate Bin A on the Rotation page”, and the sentence is the link that"
-            " takes you there. With auto handover on it reassures instead: who is"
-            " next, and that the engine makes the move at the flat moment.",
             "The empty column under the MASTER zone now earns its keep: a FLEET panel"
-            " carries the readout the Direct trading card used to squeeze in — which"
-            " bin is live and when the wheel turns, who rests, who is receiving, and"
-            " the connected slaves' combined equity, floating and worst margin. The"
-            " card itself is back to its own story, and a terminal-master profile"
-            " gets the same panel.",
+            " carries the fleet's one readout — which bin is live and when the wheel"
+            " turns, who rests, who is receiving, and the connected slaves' combined"
+            " equity, floating and worst margin. And it says when the wheel waits on"
+            " you: the moment the period is up, a rotate line appears — “period is up"
+            " — activate Bin A on the Rotation page”, the sentence itself the link"
+            " there; with auto handover on it reassures instead, naming who is next"
+            " and that the engine moves at the flat moment.",
             "Prices read like prices again. A computed level — a padded target, a"
             " breakeven trigger — could print its floating-point noise in the book"
             " (1.5483500000000001); every price the Trading page shows or prefills"
