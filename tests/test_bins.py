@@ -211,6 +211,19 @@ def test_dormancy_is_on_by_default_and_the_knob_sticks() -> None:
     assert s.current().dormancy
 
 
+def test_auto_handover_is_off_by_default_and_the_knob_sticks() -> None:
+    s = store()
+    assert not s.current().auto_handover, "the handover starts as a person's click"
+    assert s.set_auto_handover(True) is None
+    assert s.current().auto_handover
+    assert s.set_period(10) is None, "the knobs share a row; one save must not wipe the other"
+    assert s.current().auto_handover
+    assert s.set_breakers(3.0, 1, True) is None
+    assert s.current().auto_handover
+    assert s.set_auto_handover(False) is None
+    assert not s.current().auto_handover
+
+
 def test_a_wake_in_flight_rests_the_whole_wheel() -> None:
     s = store()
     a, _ = s.create("A")

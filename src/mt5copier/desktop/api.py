@@ -140,7 +140,7 @@ IDLE_RED_DAYS = 27
 IDLE_WARN_DAYS = 24
 """Days without a fill at which the startup warning names the account out loud."""
 
-_WAKE_GRACE_S = 120.0
+_WAKE_GRACE_S = bins_mod.WAKE_GRACE_S
 """How long a two-phase activation waits for a waking bin's terminals before going
 live with whoever connected; a straggler is named and anchored on first sight."""
 
@@ -980,15 +980,31 @@ class DesktopApi:
         rot = doc.rotation
         glance: dict[str, Any] | None = None
         if rot.active is not None and rot.active in doc.bins:
+            now = time.time()
             days_left: int | None = None
+            due = False
             if rot.activated_at is not None:
-                gone = (time.time() - rot.activated_at) / 86400.0
+                gone = (now - rot.activated_at) / 86400.0
                 days_left = max(0, ceil(doc.period_days - gone))
+                due = gone >= doc.period_days
+            # When the period is up, the panel also says what to do about it: the
+            # next bin by the banner's own ordering, so the advice here and the
+            # Rotation page never disagree. Computed only while due -- the facts
+            # walk the stores and the fleet is small, but the poll is 1 s.
+            next_name: str | None = None
+            if due and not rot.retired and rot.waking is None:
+                order = binner.ordering(doc.bins, self._bin_facts(doc, now), rot.active)
+                if order and order[0] in doc.bins:
+                    next_name = doc.bins[order[0]].name
             glance = {
                 "bin": doc.bins[rot.active].name,
                 "terminals": len(doc.bins[rot.active].members),
                 "retired": rot.retired,
                 "daysLeft": days_left,
+                "due": due,
+                "auto": doc.auto_handover,
+                "waking": rot.waking is not None,
+                "next": next_name,
             }
         return {
             "master": master,
@@ -2783,6 +2799,7 @@ class DesktopApi:
                 "waking": rot.waking,
                 "wakingName": doc.bins[rot.waking].name if rot.waking in doc.bins else None,
                 "dormancy": doc.dormancy,
+                "auto": doc.auto_handover,
             },
         }
 
@@ -2937,12 +2954,25 @@ class DesktopApi:
             said += ". " + "; ".join(layout.notes)
         return _ok(said)
 
-    def bins_period(self, days_text: str) -> dict[str, Any]:
+    def bins_period(self, days_text: str, auto: bool | None = None) -> dict[str, Any]:
         said = str(days_text or "").strip()
         if not said.isdigit():
             return _no(f"{said!r} is not a whole number of days")
         why = self._bin_store.set_period(int(said))
-        return _no(why) if why else _ok(f"period set to {said} days")
+        if why is not None:
+            return _no(why)
+        # The handover mode rides the period modal: one Save, both knobs. None (an
+        # older caller) leaves the mode alone.
+        if auto is not None:
+            why = self._bin_store.set_auto_handover(bool(auto))
+            if why is not None:
+                return _no(why)
+            if auto:
+                return _ok(
+                    f"period set to {said} days — the engine hands over by itself when "
+                    "it is up, at a flat moment"
+                )
+        return _ok(f"period set to {said} days")
 
     def bins_stop(self) -> dict[str, Any]:
         why = self._bin_store.deactivate()

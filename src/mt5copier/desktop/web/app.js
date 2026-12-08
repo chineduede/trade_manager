@@ -1879,14 +1879,25 @@ function virtualCard(live) {
 // now: the rotation's headline, who is receiving, and the connected slaves' combined
 // money — the twelve cards' story without reading twelve cards. Read-only, and not a
 // .zone, so a dragged card cannot land on it.
-function glanceRow(dl, label, text, cls) {
+function glanceRow(dl, label, text, cls, onClick) {
   var row = document.createElement('div');
   row.className = 'glance-row';
   var dt = document.createElement('dt');
   dt.textContent = label;
   var dd = document.createElement('dd');
   if (cls) dd.className = cls;
-  dd.textContent = text;
+  if (onClick) {
+    // The one actionable row (the rotate advisory): the sentence itself is the way
+    // there, so knowing what to do and doing it are the same gesture.
+    var go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'linklike' + (cls ? ' ' + cls : '');
+    go.textContent = text;
+    go.addEventListener('click', onClick);
+    dd.appendChild(go);
+  } else {
+    dd.textContent = text;
+  }
   dd.title = text; // the row clips to one line; the full sentence survives as the tip
   row.appendChild(dt);
   row.appendChild(dd);
@@ -1922,10 +1933,26 @@ function drawGlance(live) {
   if (rot) {
     var said = rot.bin + (rot.retired ? ' stopped' : ' live')
       + ' · ' + rot.terminals + ' terminal' + (rot.terminals === 1 ? '' : 's');
-    if (!rot.retired && rot.daysLeft !== null && rot.daysLeft !== undefined) {
+    if (!rot.retired && rot.due) {
+      said += ' · period up';
+    } else if (!rot.retired && rot.daysLeft !== null && rot.daysLeft !== undefined) {
       said += ' · turns in ' + rot.daysLeft + 'd';
     }
     glanceRow(dl, 'bin', said, rot.retired ? 'red' : '');
+    // The period-up advisory: the dashboard says what to do about it, so nobody has
+    // to visit the Rotation page to learn the wheel is waiting on them. With auto
+    // handover on it is reassurance instead — the engine makes the move itself.
+    if (rot.due && !rot.retired) {
+      var next = rot.next || 'the next bin';
+      if (rot.waking) {
+        glanceRow(dl, 'rotate', 'handing over — terminals waking, live when they connect');
+      } else if (rot.auto) {
+        glanceRow(dl, 'rotate', 'hands over to ' + next + ' at the next flat moment');
+      } else {
+        glanceRow(dl, 'rotate', 'period is up — activate ' + next + ' on the Rotation page',
+          'yellow', function () { showPage('bins'); });
+      }
+    }
     if (resting) {
       glanceRow(dl, 'resting', resting + ' slave' + (resting === 1 ? ' sits' : 's sit')
         + ' this turn out');
@@ -3828,9 +3855,13 @@ function renderBins() {
       + ' — the wheel rests; the next activation is '
       + (rot.eligibleInH > 0 ? 'eligible in ~' + Math.ceil(rot.eligibleInH) + ' h' : 'eligible now');
   } else if (rot.active) {
-    status.className = 'small' + (rot.due ? ' yellow' : ' muted');
+    status.className = 'small' + (rot.due && !rot.auto ? ' yellow' : ' muted');
     status.textContent = rot.activeName + ' is live — day ' + rot.day + ' of ' + rot.periodDays
-      + (rot.due ? ' · the period is up: hand over at a flat moment' : '');
+      + (rot.due
+        ? (rot.auto
+          ? ' · the period is up: handing over by itself at the next flat moment'
+          : ' · the period is up: hand over at a flat moment')
+        : '');
     if ((live.order || []).length) {
       var nxt = live.order[0];
       status.textContent += ' · next up: ' + nxt.name
@@ -3843,7 +3874,8 @@ function renderBins() {
       ? 'rotation off — every slave trades by its own settings; activate a bin to start the wheel'
       : '';
   }
-  $('bins-period').textContent = 'Period: ' + rot.periodDays + ' days';
+  $('bins-period').textContent = 'Period: ' + rot.periodDays + ' days'
+    + (rot.auto ? ' · auto' : '');
   $('bins-breakers').textContent = rot.stopPct > 0
     ? 'Stop: −' + rot.stopPct + '% · ' + rot.cooldownDays + 'd'
     : 'Stop: off';
@@ -4423,9 +4455,9 @@ function binsPeriodFlow() {
   var body = document.createElement('div');
   var note = document.createElement('p');
   note.className = 'muted';
-  note.textContent = 'How long one bin stays live. The page says when the period is up; '
-    + 'nothing hands over by itself. 3 to 30 days — with weekly bins, up to 4 bins keep '
-    + 'every account inside a ~21-day idle gap.';
+  note.textContent = 'How long one bin stays live. 3 to 30 days — with weekly bins, up to '
+    + '4 bins keep every account inside a ~21-day idle gap. When the period is up, the page '
+    + 'advises and the handover is your click — unless you hand the move itself over too.';
   body.appendChild(note);
   var field = document.createElement('div');
   field.className = 'field';
@@ -4440,11 +4472,25 @@ function binsPeriodFlow() {
   field.appendChild(label);
   field.appendChild(input);
   body.appendChild(field);
+  var tickWrap = document.createElement('div');
+  tickWrap.className = 'tick-wrap';
+  var auto = document.createElement('input');
+  auto.type = 'checkbox';
+  auto.id = 'bn-auto';
+  auto.checked = rot ? !!rot.auto : false;
+  var autoLabel = document.createElement('label');
+  autoLabel.className = 'flabel';
+  autoLabel.setAttribute('for', 'bn-auto');
+  autoLabel.textContent = 'hand over by itself when the period is up — to the most idle '
+    + 'bin, at the outgoing bin’s next flat moment (a stopped wheel still waits for you)';
+  tickWrap.appendChild(auto);
+  tickWrap.appendChild(autoLabel);
+  body.appendChild(tickWrap);
   showModal({
     title: 'Rotation period',
     body: body,
     confirm: 'Save the period',
-    onConfirm: function () { bact(api().bins_period(input.value)); }
+    onConfirm: function () { bact(api().bins_period(input.value, auto.checked)); }
   });
   input.focus();
   input.select();
