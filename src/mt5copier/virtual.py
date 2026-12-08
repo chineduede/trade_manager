@@ -69,6 +69,7 @@ class VirtualBook:
         self._positions: dict[int, Position] = {}
         self._orders: dict[int, PendingOrder] = {}
         self._be_at: dict[int, float] = {}
+        self._tags: dict[int, set[str]] = {}
         self._next_ticket = 1
         self._load()
 
@@ -90,6 +91,28 @@ class VirtualBook:
         """Each armed breakeven by ticket: the price that, once the feed touches it, moves
         that position's stop to its entry."""
         return dict(self._be_at)
+
+    def tags(self) -> dict[int, tuple[str, ...]]:
+        """What has been done to each open position since it opened, as sorted tags.
+
+        ``partial`` -- a slice was closed; ``be`` -- the stop was put at or past the entry
+        (by hand, or by an armed breakeven firing); ``sl`` / ``tp`` -- that level was moved
+        by hand somewhere other than breakeven; ``tpbe`` -- the target is parked at the
+        entry plus costs as a breakeven exit. Tags accumulate -- a trade that took a partial
+        and then went to breakeven carries both -- and die with the position."""
+        return {t: tuple(sorted(s)) for t, s in self._tags.items() if s}
+
+    def tp_breakeven(self, ticket: int) -> bool:
+        """Whether this position's target is a breakeven exit (see :meth:`modify_position`),
+        which is what licenses the workers' close-instead best effort on its copies."""
+        return "tpbe" in self._tags.get(ticket, ())
+
+    def _tag(self, ticket: int, add: str, discard: tuple[str, ...] = ()) -> None:
+        """Record ``add`` on the ticket, dropping each of ``discard``. The caller saves."""
+        tags = self._tags.setdefault(ticket, set())
+        tags.add(add)
+        for word in discard:
+            tags.discard(word)
 
     # --- trading ------------------------------------------------------------------------
 
@@ -202,7 +225,9 @@ class VirtualBook:
         )
         return None
 
-    def modify_position(self, ticket: int, sl: float, tp: float) -> str | None:
+    def modify_position(
+        self, ticket: int, sl: float, tp: float, *, tp_breakeven: bool = False
+    ) -> str | None:
         """Move a position's stop and target. The stop stays required.
 
         Unlike an opening's levels, a held position's stop may sit AT or PAST its entry:
@@ -210,6 +235,11 @@ class VirtualBook:
         protects the risk distance that sizing needs, and the copies were sized when the
         trade opened. The target keeps the opening rule: one on the losing side of the
         entry would be an instant fill pretending to be a target.
+
+        ``tp_breakeven`` marks the new target as a breakeven exit rather than a level of the
+        person's own: the ticket is tagged ``tpbe``, which is what licenses the workers'
+        best effort on its copies (close one whose own feed is already past the level). A
+        later ordinary target move clears the mark -- the person's price is a price again.
         """
         p = self._positions.get(ticket)
         if p is None:
@@ -224,7 +254,18 @@ class VirtualBook:
         elif tp and tp >= p.price_open:
             return f"a sell's target must be below its price ({tp:g} is not below {p.price_open:g})"
         if sl == p.sl and tp == p.tp:
+            if tp_breakeven and not self.tp_breakeven(ticket):
+                # The target already sat at the level; the *intent* is still new.
+                self._tag(ticket, "tpbe", discard=("tp",))
+                self._save()
             return None
+        if sl != p.sl:
+            self._tag(ticket, "be" if _past_entry(p.type, p.price_open, sl) else "sl")
+        if tp != p.tp:
+            if tp_breakeven:
+                self._tag(ticket, "tpbe", discard=("tp",))
+            else:
+                self._tag(ticket, "tp", discard=("tpbe",))
         self._positions[ticket] = replace(p, sl=sl, tp=tp)
         self._save()
         log.info(
@@ -299,6 +340,7 @@ class VirtualBook:
         if p is None:
             return f"#{ticket} is not an open position in this book"
         self._be_at.pop(ticket, None)
+        self._tags.pop(ticket, None)
         self._save()
         log.info("direct: closed #%s %s", ticket, p.symbol)
         return None
@@ -319,6 +361,7 @@ class VirtualBook:
                 f"closing {percent:g}% would leave {left:g} lots, under {MIN_LOT:g}; "
                 "close the position instead"
             )
+        self._tag(ticket, "partial")
         self._positions[ticket] = replace(p, volume=left)
         self._save()
         log.info("direct: #%s %s reduced by %g%% to %g lots", ticket, p.symbol, percent, left)
@@ -398,6 +441,7 @@ class VirtualBook:
                 )
                 continue
             self._positions[ticket] = replace(p, sl=p.price_open)
+            self._tag(ticket, "be")
             events.append(
                 f"#{ticket} {p.symbol} breakeven at {at:g} fired: "
                 f"the stop moved to the entry {p.price_open:g}"
@@ -412,6 +456,7 @@ class VirtualBook:
             if hit is not None:
                 del self._positions[ticket]
                 self._be_at.pop(ticket, None)
+                self._tags.pop(ticket, None)
                 events.append(f"#{ticket} {p.symbol} closed: {hit}")
 
         if events:
@@ -439,6 +484,11 @@ class VirtualBook:
                 for t, v in raw.get("breakeven_at", {}).items()
                 if int(t) in positions and float(v) > 0
             }
+            tags = {
+                int(t): {str(w) for w in words}
+                for t, words in raw.get("tags", {}).items()
+                if int(t) in positions and words
+            }
             next_ticket = int(raw.get("next_ticket", 1))
         except Exception as exc:
             # Moved aside, never deleted: this file is the master side of live copies, and a
@@ -449,6 +499,7 @@ class VirtualBook:
         self._positions = positions
         self._orders = orders
         self._be_at = be_at
+        self._tags = tags
         highest = max([0, *positions, *orders])
         self._next_ticket = max(next_ticket, highest + 1)
 
@@ -458,6 +509,7 @@ class VirtualBook:
             "positions": [asdict(p) for p in self.positions()],
             "orders": [asdict(o) for o in self.orders()],
             "breakeven_at": {str(t): self._be_at[t] for t in sorted(self._be_at)},
+            "tags": {str(t): sorted(self._tags[t]) for t in sorted(self._tags) if self._tags[t]},
         }
         write_json(self._path, payload)
 

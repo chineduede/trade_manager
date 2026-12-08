@@ -1272,6 +1272,29 @@ def test_a_close_is_believed_gone_only_once_confirmed() -> None:
     assert ledger.believed() == []
 
 
+def test_a_modify_answered_closed_instead_books_a_close_not_levels() -> None:
+    """A breakeven-exit target this copy's own feed had already passed: the worker closed it
+    at market (``closed_instead``). The copy is forgotten and the ticket excluded -- the
+    master's trade keeps running, and copying it afresh would undo the exit."""
+    clock = Clock()
+    ledger = CopyLedger()
+    watching(ledger, clock)
+    opened = ledger.step([pos(ticket=5)], [link()], now=clock.advance(1.0), simulate=False)
+    ledger.apply_result(result(opened[0]))
+
+    moved = ledger.step(
+        [pos(ticket=5, tp=1.08700)], [link()], now=clock.advance(1.0), simulate=False
+    )
+    assert [a.kind for a in moved] == [ActionKind.MODIFY_SLTP]
+    ledger.apply_result(replace(result(moved[0]), closed_instead=True))
+
+    assert ledger.believed() == []
+    again = ledger.step(
+        [pos(ticket=5, tp=1.08700)], [link()], now=clock.advance(1.0), simulate=False
+    )
+    assert again == [], "the ticket is excluded, never copied afresh"
+
+
 def test_an_unanswered_command_is_given_up_on_and_flagged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

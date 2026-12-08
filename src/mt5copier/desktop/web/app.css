@@ -380,9 +380,31 @@ td.sym { font-weight: 700; }
 }
 .row-btn:hover { background: var(--panel-raise); }
 .row-btn.danger { border-color: var(--red); color: var(--red); font-weight: 600; }
-/* The copies dropdown trigger keeps the summary's own tone (live green, closed red);
-   the caret and the hover underline are what say it opens. */
+/* The ticket is the fold: the caret and the hover underline are what say it opens, and
+   the copies' numbers unfold beneath the row instead of into a floating menu. */
 .copies-dd { color: inherit; font-size: inherit; font-weight: inherit; white-space: nowrap; }
+#book-table tr.copy-detail > td {
+  padding: 0 12px 14px 32px;
+  background: var(--panel-raise);
+}
+/* Fixed layout: the widths arrive as a <colgroup> built beside the headers in
+   copyDetailRow (one spec, label and width together), so every fold lays out the same
+   grid — the numeric columns at their set pixels, Terminal soaking up the rest.
+   Scoped under #book-table on purpose: the fold nests inside it, and the parent's own
+   `#book-table th/td` rules carry an id's specificity — a bare .copy-table class loses
+   that cascade and the headers stay left-aligned over right-aligned numbers. */
+#book-table .copy-table { border-collapse: collapse; width: 100%; min-width: 1300px; table-layout: fixed; }
+#book-table .copy-table th {
+  text-align: left; font-weight: 400;
+  color: var(--muted); font-size: 12px;
+  padding: 8px 14px 4px; border-bottom: 1px solid var(--hairline);
+}
+#book-table .copy-table td {
+  padding: 5px 14px; border-bottom: 0;
+  font-family: var(--mono); font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#book-table .copy-table th.num, #book-table .copy-table td.num { text-align: right; }
 #book-table td.actions-cell { white-space: nowrap; }
 td .row-btn + .row-btn { margin-left: 8px; }
 /* The Tags column: state as small chips, never as button text, so the buttons keep one

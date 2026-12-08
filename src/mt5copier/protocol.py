@@ -583,6 +583,18 @@ class OrderCommand:
     price then goes out as written, never re-padded -- and on every command that opens or
     places."""
 
+    tp_exit: bool = False
+    """MODIFY_SLTP only: ``tp`` is a breakeven exit -- the target parked at the entry plus
+    costs so a price that comes back takes the trade out at nothing lost.
+
+    Slaves quote their own feeds, so where the master's feed sits short of the level a
+    slave's may already be at or past it, and a target the price has passed is refused by
+    every broker. This flag licenses the worker's best effort: a copy whose own closing
+    price is at or past ``tp`` is closed at market -- the exit the target was for, taken
+    directly (``closed_instead`` on the result) -- and a refusal over the broker's minimum
+    stop distance is reported transient, so the level is tried again rather than left to
+    stand. Without the flag an ordinary target move must never do either."""
+
 
 @dataclass(frozen=True, slots=True)
 class GuardNote:
@@ -671,6 +683,15 @@ class OrderResult:
     levels were not applied to anything, so belief must not record them. Without this the
     ledger would write a stop the slave never carried -- and since the diff compares the
     master against belief and never against the slave, nothing would look again."""
+
+    closed_instead: bool = False
+    """A ``MODIFY_SLTP`` with ``tp_exit`` whose copy was closed at market instead.
+
+    The slave's own feed was already at or past the breakeven target, so the target could
+    not rest there -- the broker refuses a target the price has passed -- and the worker
+    took the exit the target was *for* directly. Reported with ``ok`` true and the modify's
+    own op, so the engine's correlation keys still match; the ledger reads this flag and
+    books a close, not levels."""
 
     guard: tuple[GuardNote, ...] = ()
     """What the guards' margin caps did to an OPEN or a PLACE: shrunk it, declined it, or

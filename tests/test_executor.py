@@ -421,6 +421,67 @@ def test_the_levels_are_floats_even_when_handed_whole_numbers() -> None:
     assert isinstance(session.sent[0]["tp"], float)
 
 
+# --- the breakeven-exit target's best effort --------------------------------------------------
+#
+# Slaves quote their own feeds, so the same breakeven level can be ahead of one copy's price
+# and behind another's. tp_exit licenses the best effort: a copy whose own closing price is
+# at or past the level is closed at market -- the exit the target was for, taken directly --
+# and a minimum-distance refusal is retried rather than left to stand.
+
+
+def test_a_breakeven_exit_target_already_passed_closes_the_copy_instead() -> None:
+    session = closing_session(volume=2.0, direction=PositionType.BUY)
+    result = run(session, modify(tp=1.08400, tp_exit=True))  # the bid 1.08500 is past it
+    assert result.ok and result.closed_instead
+    assert result.op is ActionKind.MODIFY_SLTP, "the engine's correlation keys must match"
+    request = session.sent[0]
+    assert request["position"] == 77
+    assert request["type"] == 1, "a long is closed by selling, never SLTP-modified"
+    assert request["volume"] == pytest.approx(2.0)
+
+
+def test_a_breakeven_exit_still_short_of_the_level_moves_the_target() -> None:
+    session = closing_session()
+    result = run(session, modify(tp=1.09500, tp_exit=True))  # the bid 1.08500 is short of it
+    assert result.ok and not result.closed_instead
+    assert session.sent[0]["action"] == 6, "TRADE_ACTION_SLTP: an ordinary target move"
+
+
+def test_a_breakeven_exit_inside_the_minimum_distance_is_retried_not_final() -> None:
+    """INVALID_STOPS is final for an ordinary modify, but for a breakeven exit it is a
+    moment: the price moves away and the level rests, or across and the copy closes."""
+    session = closing_session()
+    session.results = [FakeResult(retcode=int(Retcode.INVALID_STOPS))]
+    result = run(session, modify(tp=1.09500, tp_exit=True))
+    assert not result.ok
+    assert result.retryable, "must be derived again rather than left standing"
+    assert "tried again" in (result.error or "")
+    plain = run(
+        closing_session_with(results=[FakeResult(retcode=int(Retcode.INVALID_STOPS))]),
+        modify(tp=1.09500),
+    )
+    assert not plain.ok and not plain.retryable, "without the flag the refusal stays final"
+
+
+def test_a_breakeven_exit_crossed_between_the_send_and_the_refusal_closes() -> None:
+    """The price can cross the level in the gap between the pre-check and the send -- that
+    is exactly what INVALID_STOPS then means -- so the worker looks once more and closes."""
+    session = closing_session()
+    session.quote_sequence = [(1.08500, 1.08510), (1.09600, 1.09610)]
+    session.results = [FakeResult(retcode=int(Retcode.INVALID_STOPS)), FakeResult()]
+    result = run(session, modify(tp=1.09500, tp_exit=True))
+    assert result.ok and result.closed_instead
+    assert session.sent[0]["action"] == 6, "the modify went first"
+    assert session.sent[1]["type"] == 1, "then the close, by selling"
+
+
+def closing_session_with(**kw: object) -> FakeSession:
+    session = closing_session()
+    for key, value in kw.items():
+        setattr(session, key, value)
+    return session
+
+
 def test_modifying_a_position_that_is_gone_is_not_an_error() -> None:
     """There is nothing left to protect, so nothing left to get wrong. Reporting failure
     instead would mean one error per distinct stop value for as long as the master holds the

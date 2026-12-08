@@ -30,7 +30,8 @@ var S = {
   haltBusy: false,
   guardSeen: null,     // guard-event keys already toasted; null until the first poll primes it
   problemSeen: null,   // plain-failure keys already toasted, primed the same way
-  page: 'trading'      // which page owns #main: 'trading' or 'terminals'
+  page: 'trading',     // which page owns #main: 'trading' or 'terminals'
+  openCopies: {}       // book tickets whose copies are unfolded beneath their row
 };
 
 var defaultRr = '';
@@ -667,79 +668,118 @@ function copiesSummary(r) {
   };
 }
 
-function copiesCell(r) {
-  // The summary the cell always carried — "2 live · 1 closed" — now opens a small menu
-  // naming every copy, each live one a link to the ticket it holds on its own terminal.
-  // The row itself stays one line tall.
+function copyDetailRow(r) {
+  // The numbers behind a ticket, unfolded beneath its row: one line per copy, with the
+  // overview-grade figures — side, lots, open, now, levels, R, swap, P/L, breakeven — so
+  // a glance does not cost a page change. A live copy's terminal name links to its own
+  // page; a closed or unverified one says so and shows dashes, because nothing on a
+  // broker can vouch for its numbers right now.
+  // One column spec, width beside label, emitted as a <colgroup>: table-layout fixed
+  // then gives every fold the identical grid — each numeric column a set number of
+  // pixels, Terminal alone soaking up whatever the window adds. Auto layout cannot:
+  // each fold is its own table and would size its columns by its own numbers.
+  var COPY_COLS = [
+    { label: 'Terminal', w: 0 },
+    { label: 'State', w: 80 },
+    { label: 'Ticket', w: 120 },
+    { label: 'Side', w: 64 },
+    { label: 'Lots', w: 68, num: true },
+    { label: 'Open', w: 96, num: true },
+    { label: 'Now', w: 96, num: true },
+    { label: 'Stop', w: 96, num: true },
+    { label: 'Target', w: 96, num: true },
+    { label: 'R', w: 132, num: true },
+    { label: 'Swap', w: 78, num: true },
+    { label: 'P/L', w: 88, num: true },
+    { label: 'Breakeven', w: 150 }
+  ];
+  var tr = document.createElement('tr');
+  tr.className = 'copy-detail';
   var td = document.createElement('td');
-  var cp = copiesSummary(r);
-  if (!r.open || !(r.copies || []).length) {
-    td.className = !r.open ? 'muted' : cp.cls;
-    td.textContent = !r.open ? '—' : cp.text;
-    if (r.open && cp.title) td.dataset.tip = cp.title;
-    return td;
-  }
-  td.className = cp.cls;
-  var btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'linklike copies-dd';
-  btn.textContent = cp.text + ' ▾';
-  btn.dataset.tip = 'The copies behind this ticket — each live one links to its terminal page';
-  btn.addEventListener('click', function (ev) {
-    ev.stopPropagation(); // the document's click-anywhere close must not eat the opening
-    if (menuToggles('copies:' + r.ticket)) return; // second click on the trigger closes
-    openCopiesMenu(r, btn);
+  td.colSpan = 11;
+  var table = document.createElement('table');
+  table.className = 'copy-table';
+  var cols = document.createElement('colgroup');
+  var head = document.createElement('tr');
+  COPY_COLS.forEach(function (spec) {
+    var col = document.createElement('col');
+    if (spec.w) col.style.width = spec.w + 'px';
+    cols.appendChild(col);
+    var th = document.createElement('th');
+    th.textContent = spec.label;
+    if (spec.num) th.className = 'num';
+    head.appendChild(th);
   });
-  td.appendChild(btn);
-  return td;
-}
-
-function menuToggles(owner) {
-  // The trigger buttons toggle: a click while their own menu stands closes it. The owner
-  // is a string, not the anchor element, because the poll rebuilds the table's buttons
-  // under an open menu — the name survives the rebuild where the element would not.
-  var menu = $('ctx-menu');
-  if (menu.hidden || menu.dataset.owner !== owner) return false;
-  closeMenu();
-  return true;
-}
-
-function openCopiesMenu(r, anchor) {
-  // The card menu's element, reused: same look, same close-anywhere behaviour.
-  var menu = $('ctx-menu');
-  menu.dataset.owner = 'copies:' + r.ticket;
-  menu.textContent = '';
-  var head = document.createElement('span');
-  head.className = 'menu-head';
-  head.textContent = '#' + r.ticket + ' ' + r.symbol + ' — copies';
-  menu.appendChild(head);
+  table.appendChild(cols);
+  table.appendChild(head);
   (r.copies || []).forEach(function (s) {
-    var word = s.state === 'unknown' ? 'unverified' : s.state;
-    var name = s.name + (s.ticket ? ' #' + s.ticket : '');
+    var row = document.createElement('tr');
+    function c(text, cls) {
+      var x = document.createElement('td');
+      if (cls) x.className = cls;
+      x.textContent = text;
+      row.appendChild(x);
+      return x;
+    }
+    var name = document.createElement('td');
     if (s.state === 'live' && s.tid && s.ticket) {
-      var item = document.createElement('button');
-      item.type = 'button';
-      item.setAttribute('role', 'menuitem');
-      item.textContent = name + ' — ' + word;
-      item.addEventListener('click', function () {
-        closeMenu();
+      var lk = document.createElement('button');
+      lk.type = 'button';
+      lk.className = 'linklike';
+      lk.textContent = s.name;
+      lk.dataset.tip = 'Open this copy on its terminal page';
+      lk.addEventListener('click', function () {
         openTerminalDetail(s.tid, 'overview', s.ticket);
       });
-      menu.appendChild(item);
+      name.appendChild(lk);
     } else {
-      var note = document.createElement('span');
-      note.className = 'menu-note';
-      note.textContent = name + ' — ' + word;
-      menu.appendChild(note);
+      name.textContent = s.name;
     }
+    row.appendChild(name);
+    c(s.state === 'unknown' ? 'unverified' : s.state,
+      s.state === 'live' ? 'cp-live' : s.state === 'closed' ? 'cp-dead' : 'muted');
+    var d = s.stats;
+    if (!d) {
+      c(s.ticket ? '#' + s.ticket : '—', 'muted');
+      for (var i = 0; i < 10; i++) c('—', 'muted');
+      table.appendChild(row);
+      return;
+    }
+    c('#' + d.ticket, 'muted');
+    c(d.side, 'side-' + d.side);
+    c(ovLots(d.lots), 'num');
+    c(ovPrice(d.open, d.digits), 'num');
+    c(d.now === null ? '—' : ovPrice(d.now, d.digits), 'num');
+    c(ovPrice(d.sl, d.digits), 'num' + (d.sl ? (d.slHit ? ' red' : '') : ' muted'));
+    c(ovPrice(d.tp, d.digits), 'num' + (d.tp ? (d.tpHit ? ' red' : '') : ' muted'));
+    var rtd = document.createElement('td');
+    rtd.className = 'num';
+    if (d.rNow === null || d.rNow === undefined) {
+      rtd.textContent = '—';
+      rtd.classList.add('muted');
+    } else {
+      var rn = document.createElement('span');
+      rn.className = d.rNow < 0 ? 'red' : d.rNow > 0 ? 'blue' : 'muted';
+      rn.textContent = (d.rNow >= 0 ? '+' : '') + d.rNow.toFixed(2) + 'R';
+      rtd.appendChild(rn);
+      if (d.rTarget !== null && d.rTarget !== undefined) {
+        var rt = document.createElement('span');
+        rt.className = 'muted';
+        rt.textContent = '/' + d.rTarget.toFixed(2) + 'R';
+        rtd.appendChild(rt);
+      }
+    }
+    row.appendChild(rtd);
+    c(d.swap === null ? '—' : money(d.swap), 'num muted');
+    c(d.profit === null ? '—' : money(d.profit),
+      'num' + (d.profit !== null && d.profit < 0 ? ' red' : ''));
+    var be = d.breakeven;
+    c(be ? be.text : '—', be && be.tone ? be.tone : 'muted');
+    table.appendChild(row);
   });
-  menu.hidden = false;
-  var at = anchor.getBoundingClientRect();
-  var w = menu.offsetWidth, h = menu.offsetHeight;
-  menu.style.left = Math.max(8, Math.min(at.left, window.innerWidth - w - 8)) + 'px';
-  var y = at.bottom + 6;
-  if (y + h > window.innerHeight - 8) y = Math.max(8, at.top - h - 6);
-  menu.style.top = y + 'px';
+  td.appendChild(table);
+  tr.appendChild(td);
+  return tr;
 }
 
 // --- the modify flow ------------------------------------------------------------------------
@@ -918,6 +958,14 @@ function beScreen(r, keep) {
   // step; TP breakeven takes none (the position stays whole by definition) and
   // finishes here. The engine has the last word on every number.
   var st = keep || { mode: r.beAt ? 'at' : 'now', price: r.beAt ? px(r.beAt) : '' };
+  // TP breakeven is for a trade in loss: the target waits at the entry for the price to
+  // come back. In profit the price is already past the entry, so that target could never
+  // rest — the card greys out rather than disappears, so the option stays learnable. The
+  // feed can lag or race, so the engine still has the last word: clicked on a stale
+  // "in loss" it does the best-effort thing (parks the target, or closes at the level).
+  var inProfit = r.now !== null
+    && (r.side === 'buy' ? r.now >= r.entry : r.now <= r.entry);
+  if (inProfit && st.mode === 'tp') st.mode = 'now';
   var body = document.createElement('div');
   body.className = 'flow';
   body.appendChild(flowBack('all actions', function () { modifyFlow(r); }));
@@ -931,11 +979,14 @@ function beScreen(r, keep) {
     desc: 'arms it — the stop moves the moment the feed gets there'
   }, {
     mode: 'tp', name: 'TP breakeven',
-    desc: 'the target waits at the entry instead — out at nothing lost if the price comes back; the stop stays put'
+    desc: inProfit
+      ? 'in profit — the price is already past the entry, so a target there could not rest; the stop movers protect it instead'
+      : 'the target waits at the entry instead — out at nothing lost if the price comes back; the stop stays put'
   }].forEach(function (o) {
     var b = document.createElement('button');
     b.type = 'button';
     b.className = 'opt-btn opt-card';
+    if (o.mode === 'tp' && inProfit) b.disabled = true;
     var n = document.createElement('span');
     n.className = 'opt-name';
     n.textContent = o.name;
@@ -1164,7 +1215,28 @@ function renderBook() {
     pillEl.textContent = r.open ? 'Open' : 'Resting';
     status.appendChild(pillEl);
     tr.appendChild(status);
-    cell('#' + r.ticket, 'muted');
+    // The Copies column is gone: the ticket itself unfolds the copies beneath the row,
+    // each with its live numbers. The summary the column carried lives in the tip.
+    var tick = document.createElement('td');
+    if (r.open && (r.copies || []).length) {
+      var cp = copiesSummary(r);
+      var tbtn = document.createElement('button');
+      tbtn.type = 'button';
+      tbtn.className = 'linklike copies-dd';
+      tbtn.textContent = (S.openCopies[r.ticket] ? '▾' : '▸') + ' #' + r.ticket;
+      tbtn.dataset.tip = 'Copies: ' + cp.text + ' — click for their live numbers';
+      tbtn.addEventListener('click', function () {
+        if (S.openCopies[r.ticket]) delete S.openCopies[r.ticket];
+        else S.openCopies[r.ticket] = true;
+        bookDrawn = ''; // the rows are unchanged; the fold still needs a redraw
+        renderBook();
+      });
+      tick.appendChild(tbtn);
+    } else {
+      tick.className = 'muted';
+      tick.textContent = '#' + r.ticket;
+    }
+    tr.appendChild(tick);
     cell(r.symbol, 'sym');
     cell(r.side + (r.kind === 'market' ? '' : ' ' + r.kind), r.side === 'buy' ? 'side-buy' : 'side-sell');
     cell(String(r.lots));
@@ -1173,10 +1245,10 @@ function renderBook() {
     cell(r.tp ? px(r.tp) : '—', r.tp ? '' : 'muted');
     cell(r.open ? (r.now === null ? '—' : px(r.now))
       : (r.expiresMin === null ? 'GTC' : 'expires ' + r.expiresMin + 'm'), 'muted');
-    tr.appendChild(copiesCell(r));
 
     // State reads as tags, never as button text: the buttons keep one size however much
-    // the trade carries. The armed breakeven is the first tag; later ones join the cell.
+    // the trade carries. The armed breakeven comes first; what the trade has been through
+    // — partials, breakeven, moved levels — follows as chips from the book's own record.
     var tags = document.createElement('td');
     if (r.open && r.beAt) {
       var tag = document.createElement('span');
@@ -1185,7 +1257,24 @@ function renderBook() {
       tag.dataset.tip = 'Breakeven armed: once the price touches ' + px(r.beAt)
         + ', the stop moves to the entry and every copy follows.';
       tags.appendChild(tag);
-    } else {
+    }
+    var TAG_CHIPS = {
+      partial: { label: 'partial', tip: 'A slice was closed early; every copy mirrored the same fraction.' },
+      be: { label: 'BE', tip: 'The stop sits at or past the entry: the trade can no longer lose.' },
+      tpbe: { label: 'TP @ BE', tip: 'The target waits at the entry plus costs — out at nothing lost if the price comes back. A copy whose own feed is already past the level closes at market instead.' },
+      sl: { label: 'SL moved', tip: 'The stop was moved by hand since the trade opened.' },
+      tp: { label: 'TP moved', tip: 'The target was moved by hand since the trade opened.' }
+    };
+    (r.tags || []).forEach(function (word) {
+      var spec = TAG_CHIPS[word];
+      if (!spec) return;
+      var chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.textContent = spec.label;
+      chip.dataset.tip = spec.tip;
+      tags.appendChild(chip);
+    });
+    if (!tags.childNodes.length) {
       tags.className = 'muted';
       tags.textContent = '—';
     }
@@ -1214,6 +1303,9 @@ function renderBook() {
     actions.appendChild(mod);
     tr.appendChild(actions);
     body.appendChild(tr);
+    if (r.open && S.openCopies[r.ticket] && (r.copies || []).length) {
+      body.appendChild(copyDetailRow(r));
+    }
   });
   bookTickets = seen;
   if (focused && focused.scrollIntoView) focused.scrollIntoView({ block: 'center' });
