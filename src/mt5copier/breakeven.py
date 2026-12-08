@@ -1,10 +1,13 @@
 """When a copy's stop moves to breakeven, and where to.
 
 Pure, so the maths can be tested without a terminal. The engine calls :func:`breakeven_level`
-for each copy on a slave with breakeven on, reading the slave's own position -- its fill and
-its current price -- and records the answer on the copy as a floor. It never sends anything
-itself: the diff sees the floor on the next tick and sends the ``MODIFY_SLTP`` through the
-usual path (see :func:`mt5copier.reconcile.protective_sl`).
+for each copy on a slave with breakeven on -- and for any copy carrying a breakeven price,
+the master-managed included: a direct ticket's armed breakeven and the master's own breakeven
+fan their one trigger price to every copy, precisely so this per-copy arithmetic decides the
+level. It reads the slave's own position -- its fill and its current price -- and records the
+answer on the copy as a floor. It never sends anything itself: the diff sees the floor on the
+next tick and sends the ``MODIFY_SLTP`` through the usual path (see
+:func:`mt5copier.reconcile.protective_sl`).
 
 Everything is measured on the slave, not the master. A slave fills a little away from the
 master and a reversed copy points the other way, and in both cases the copy's own fill is the

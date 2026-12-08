@@ -726,16 +726,23 @@ def test_a_copy_whose_commission_cannot_be_priced_says_so_once(
 # --- who manages the copy ---------------------------------------------------------------------
 
 
-def test_a_copy_the_master_manages_gets_no_breakeven_of_its_own(live: Engine) -> None:
-    """The copy recorded before management was kept is settled as the slave's settings say on
-    the first tick: here, the master's. Its slave's breakeven then never fires on it."""
+def test_a_copy_the_master_manages_takes_a_breakeven_price_but_not_the_r_trigger(
+    live: Engine,
+) -> None:
+    """The master's stop is mirrored and the slave's R trigger leaves the copy alone -- but an
+    armed breakeven *price* is honoured on any copy, and where the stop then goes is this
+    copy's own fill plus its own costs. Mirroring someone else's breakeven level instead
+    would book the fill gap plus the whole commission as a loss on this account."""
     live.config.terminals[TID_SLAVE].master_manages = True
     _slave_at(live, 1.08610)
-    assert _tick(live) == []
+    assert _tick(live) == [], "past the R trigger, and nothing fires: the master manages it"
     copy = live._ledger.get_position(TID_SLAVE, 11)
     assert copy is not None and copy.master_managed and copy.breakeven_sl == 0.0
-    refusal = live.set_breakeven_at(TID_SLAVE, 11, 1.08700)
-    assert refusal is not None and "the master manages this copy" in refusal
+    assert live.set_breakeven_at(TID_SLAVE, 11, 1.08700) is None, "arming one is no longer refused"
+    _slave_at(live, 1.08710)
+    (cmd,) = _tick(live)
+    assert cmd.op is ActionKind.MODIFY_SLTP
+    assert cmd.sl == pytest.approx(1.08510), "the copy's own fill plus its own 10-point buffer"
     assert live.set_breakeven_at(TID_SLAVE, 11, 0.0) is None, "clearing one is always fine"
 
 

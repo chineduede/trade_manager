@@ -253,9 +253,13 @@ def test_the_master_is_not_traded_in_a_dry_run(master_be: Engine) -> None:
     assert _master_tick(master_be, 1.08610) == []
 
 
-def test_a_copy_the_master_manages_follows_its_breakeven(master_be: Engine) -> None:
-    """The master's breakeven is a stop move like any other: a copy the master manages
-    follows it, and its slave's own breakeven stays out of it."""
+def test_a_copy_the_master_manages_goes_to_its_own_level_on_the_masters_breakeven(
+    master_be: Engine,
+) -> None:
+    """The master's breakeven fans its trigger to every copy, and each goes to its own fill
+    plus its own costs rather than the master's level: measured on anyone else's fill, a
+    copy that filled worse would book the gap plus its whole commission as a loss. The
+    master's moved stop is still mirrored whenever it is the tighter of the two."""
     master_be._ensure_store().update(TID_SLAVE, 11, master_managed=True)
     _slave_at(master_be, 1.08620)
     (be,) = _master_tick(master_be, 1.08610)
@@ -264,4 +268,21 @@ def test_a_copy_the_master_manages_follows_its_breakeven(master_be: Engine) -> N
     slave_q = master_be._workers[TID_SLAVE].cmd_q
     assert isinstance(slave_q, _Q)
     (moved,) = [c for c in slave_q.sent if isinstance(c, OrderCommand)]
-    assert moved.op is ActionKind.MODIFY_SLTP and moved.sl == pytest.approx(1.08531)
+    slave_q.sent.clear()
+    assert moved.op is ActionKind.MODIFY_SLTP
+    assert moved.sl == pytest.approx(1.08510), "its own fill plus its own 10-point buffer"
+    master_be._on_result(
+        OrderResult(
+            command_id=moved.command_id,
+            terminal_id=TID_SLAVE,
+            op=moved.op,
+            master_ticket=11,
+            ok=True,
+            slave_ticket=900,
+        )
+    )
+    # The master's 1.08531 is the tighter stop here, and the mirror takes back over.
+    _master_tick(master_be, 1.08620, sl=1.08531)
+    (tighter,) = [c for c in slave_q.sent if isinstance(c, OrderCommand)]
+    assert tighter.op is ActionKind.MODIFY_SLTP
+    assert tighter.sl == pytest.approx(1.08531), "the master's stop, tighter, is still mirrored"
