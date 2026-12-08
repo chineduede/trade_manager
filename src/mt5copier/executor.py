@@ -371,7 +371,7 @@ class Executor:
             "volume": volume,
             "type": 1 if closing_direction is PositionType.SELL else 0,
             "price": price,
-            "deviation": cmd.deviation_points,
+            "deviation": cmd.deviation_points * (facts.point_scale if facts is not None else 1),
             "magic": cmd.magic,
             "comment": cmd.comment[:31],
             "type_filling": int(choose_filling(mask, is_pending=False)),
@@ -745,6 +745,7 @@ class Executor:
             choose_filling(facts.filling_mask, is_pending=is_pending),
             is_pending,
             expiration_mask=facts.expiration_mask,
+            point_scale=facts.point_scale,
         )
         result = self._send(
             cmd,
@@ -806,6 +807,7 @@ class Executor:
                     choose_filling(facts.filling_mask, is_pending=True),
                     True,
                     expiration_mask=facts.expiration_mask,
+                    point_scale=facts.point_scale,
                 ),
                 "type": int(flipped),
             }
@@ -842,6 +844,7 @@ class Executor:
             price,
             choose_filling(facts.filling_mask, is_pending=False),
             False,
+            point_scale=facts.point_scale,
         )
         result = self._send(
             cmd, request, symbol, lots, facts.filling_mask, reprice_direction=cmd.direction
@@ -1072,8 +1075,13 @@ class Executor:
         filling: OrderFilling,
         is_pending: bool,
         expiration_mask: int = 0,
+        point_scale: int = 1,
     ) -> dict[str, Any]:
-        """The MqlTradeRequest, as a plain dict -- what the Python API expects."""
+        """The MqlTradeRequest, as a plain dict -- what the Python API expects.
+
+        ``deviation`` is counted by MT5 in the broker's *claimed* points, so the command's
+        count -- meant in real, printed points -- multiplies by the facts' ``point_scale``
+        (1 on an honest catalog) to keep its magnitude."""
         order_type = (
             int(cmd.order_type)
             if (is_pending and cmd.order_type is not None)
@@ -1089,7 +1097,7 @@ class Executor:
             "volume": lots,
             "type": order_type,
             "price": price,
-            "deviation": cmd.deviation_points,
+            "deviation": cmd.deviation_points * point_scale,
             "magic": cmd.magic,
             "comment": cmd.comment[:31],
             "type_filling": int(filling),

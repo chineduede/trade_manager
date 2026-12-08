@@ -926,6 +926,25 @@ def test_the_configured_deviation_is_passed_through() -> None:
     assert session.sent[0]["deviation"] == 7
 
 
+def test_the_deviation_scales_to_the_brokers_claimed_points() -> None:
+    # A broker that stamps 5 digits on a 0.001-grid pair counts deviation in its claimed
+    # 1e-5 points, so "20 points" sent as 20 would tolerate ~nothing. The facts'
+    # point_scale keeps the configured magnitude: 20 real points ride as 2000 claimed ones.
+    session = FakeSession()
+    session.facts = SymbolFacts(
+        name="EURJPY",
+        volume_min=0.01,
+        volume_max=100.0,
+        volume_step=0.01,
+        point=0.001,
+        digits=3,
+        filling_mask=int(SymbolFilling.FOK | SymbolFilling.IOC),
+        point_scale=100,
+    )
+    run(session, cmd(deviation_points=20))
+    assert session.sent[0]["deviation"] == 2000
+
+
 # --- retries --------------------------------------------------------------------------------
 
 

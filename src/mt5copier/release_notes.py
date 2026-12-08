@@ -18,6 +18,25 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.4",
+        "2026-12-08",
+        (
+            "A broker's inflated precision no longer leaks into the ticket. Some"
+            " catalogs stamp 5 digits on a JPY pair whose every price lands on 0.001"
+            " — the chart axis read 174.37200 and a 22.5-pip stop read “2250 pips”."
+            " The chart's own bars now cap the claimed precision, so the axis, the"
+            " bid/ask line and the pip arithmetic all speak the pair's real grid.",
+            "Point-counted settings mean real points again on those brokers. On an"
+            " inflated catalog, a slippage buffer of “3 points” was worth 3"
+            " hundred-thousandths of a yen — no reserve in sizing, no allowance in a"
+            " breakeven stop — and the allowed deviation on a market order was"
+            " ~nothing. Each symbol's own recent bars now tell the terminal's worker"
+            " the grid the symbol actually trades on; buffers, breakeven and"
+            " deviation are counted on it, and an honest broker is left exactly"
+            " as before.",
+        ),
+    ),
+    (
         "0.2.3",
         "2026-12-08",
         (
