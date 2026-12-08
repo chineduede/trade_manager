@@ -756,8 +756,8 @@ class DesktopApi:
         return self._did(why, f"Closed {pct:g}% of #{ticket}")
 
     def breakeven_at(self, ticket: int, price: Any) -> dict[str, Any]:
-        """Arm a breakeven price on a direct position -- once the feed touches it, the stop
-        moves to the entry and every copy follows -- or clear it with 0."""
+        """Arm a breakeven price on a direct position -- once the feed touches it, each copy
+        moves its stop to its own fill plus its own costs -- or clear it with 0."""
         try:
             at = float(price)
         except (TypeError, ValueError):
@@ -770,16 +770,17 @@ class DesktopApi:
             return _ok(f"Disarmed #{ticket}'s breakeven.")
         return _ok(
             f"Armed #{ticket}: once the price touches {at:g}, "
-            "the stop moves to the entry and every copy follows."
+            "each copy's stop moves to its own fill plus its own costs."
         )
 
     def exit_at_entry(self, ticket: int) -> dict[str, Any]:
-        """Move a direct position's target to its entry plus the copies' costs: the way
-        out of a trade whose reason has gone -- a price that comes back to the entry
-        takes it out at nothing lost. The engine prices the level; the stop stays.
-        Best effort all the way down: a feed already at or past the level means the
-        engine closes the position outright, and a copy whose own broker's price is
-        past it is closed at market by its worker."""
+        """Move a direct position's target to a breakeven exit: the way out of a trade
+        whose reason has gone -- a price that comes back to the entry takes it out at
+        nothing lost. Each copy rests at its own fill plus its own costs; the ticket's
+        target sits at the farthest of those levels. The stop stays. Best effort all
+        the way down: a feed already at or past the farthest level means the engine
+        closes the position outright, and a copy whose own broker's price is past its
+        level is closed at market by its worker."""
         ticket = int(ticket)
         why = self._engine.direct_exit_at_entry(ticket)
         if why is not None:
@@ -795,7 +796,7 @@ class DesktopApi:
         at = f" at {p.tp:g}" if p.tp else ""
         return _ok(
             f"#{ticket}'s target now waits{at}: back to the entry and it is "
-            "out at nothing lost. Every copy follows."
+            "out at nothing lost, each copy at its own cost-covered level."
         )
 
     def flatten(self) -> dict[str, Any]:

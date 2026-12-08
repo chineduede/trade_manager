@@ -21,6 +21,22 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "0.2.5",
         "2026-12-08",
         (
+            "Breakeven now lands on each account's own fill. Accounts fill a few"
+            " points apart, and a breakeven measured on anyone else's fill books a"
+            " small loss plus the full commission on the account that filled worse."
+            " When a direct ticket's armed breakeven fires — and when the master's"
+            " own breakeven moves its stop — every copy now works out its own level:"
+            " its own fill, plus its own commission and slippage buffer, and the"
+            " mirrored stop is only ever tightened to it. Dragging a stop or target"
+            " by hand still mirrors your exact price everywhere.",
+            "“Exit at entry” prices every account too. The resting exit each copy"
+            " waits at is now its own fill plus its own costs, and the ticket's"
+            " target sits at the farthest of those levels, so the book's own exit"
+            " can never cut a dearer copy short. Moving the target by hand afterwards"
+            " sends your price, as written, to every copy.",
+            "A breakeven price can be armed on any copy — the master-managed"
+            " included — and arming one on a direct ticket is refused up front if"
+            " some copy's costs could never survive it, naming that account.",
             "The book's row actions are two buttons, always the same two: Close and"
             " Modify. The ⋯ menu is gone — Modify opens a small flow that starts"
             " from intent: Breakeven, Take partials, or Modify SL / TP. Breakeven"

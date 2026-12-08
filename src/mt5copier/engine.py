@@ -1564,24 +1564,76 @@ class Engine:
             return book.modify_order(ticket, entry, sl, tp, expiration_utc)
 
     def set_direct_breakeven_at(self, ticket: int, price: float) -> str | None:
-        """Arm a breakeven price on a direct position, or clear it with 0. Once the feed
-        touches the price, the book moves the stop to the entry and every copy follows."""
+        """Arm a breakeven price on a direct position, or clear it with 0.
+
+        Once the feed touches the price, the book moves its own stop to its entry -- the
+        virtual fill pays no commission, so that *is* its breakeven -- and every copy goes
+        to its own level instead: its own fill plus its own commission and slippage buffer
+        (see ``_arm_breakevens``), which only ever tightens the mirrored stop. The price is
+        checked against each copy's costs up front, so a trigger some copy could not
+        survive is refused here, naming that copy, rather than firing into a loss.
+        """
         with self._lock:
             book = self._virtual
             if book is None:
                 return self._NOT_TRADING
-            return book.set_breakeven_at(ticket, price)
+            if price:
+                problem = self._direct_be_unsound(ticket, price)
+                if problem is not None:
+                    return problem
+            why = book.set_breakeven_at(ticket, price)
+            if why is not None:
+                return why
+            # The one price fans to every copy now -- each works out its own stop from its
+            # own fill when it fires -- and an explicit disarm (or re-arm) reaches them
+            # all. Late fills are caught up by _arm_breakevens. Inverted copies point the
+            # other way and stay with the mirror.
+            for cfg in self._cfg.slaves:
+                if cfg.invert:
+                    continue
+                for copy in self._ledger.believed(cfg.terminal_id):
+                    if copy.master_ticket == ticket and (not price or not copy.breakeven_exempt):
+                        self._ledger.set_breakeven_at(cfg.terminal_id, ticket, price)
+            return None
+
+    def _direct_be_unsound(self, ticket: int, price: float) -> str | None:
+        """Why an armed breakeven price would not survive some copy's own costs, or None.
+
+        Measured per copy against its own fill, read off its slave's newest snapshot. A copy
+        whose fill cannot be read right now is let through: its level is checked again
+        against the live price before its stop is ever set (see ``breakeven_level``), so the
+        miss costs a wait, not a loss. Caller must hold the lock."""
+        for cfg in self._cfg.slaves:
+            if cfg.invert:
+                continue
+            for copy in self._ledger.believed(cfg.terminal_id):
+                if copy.master_ticket != ticket or copy.slave_ticket is None:
+                    continue
+                snap = self._snapshots.get(cfg.terminal_id)
+                positions = (snap.open_positions if snap is not None else None) or ()
+                fill = next(
+                    (p.price_open for p in positions if p.ticket == copy.slave_ticket), None
+                )
+                if fill is None:
+                    continue
+                problem = check_breakeven_price(copy, fill, price, cfg)
+                if problem is not None:
+                    return f"on {self._cfg.display_name(cfg.terminal_id)}, {problem}"
+        return None
 
     def direct_exit_at_entry(self, ticket: int) -> str | None:
-        """Move a direct position's target to its entry plus the copies' costs.
+        """Move a direct position's target to a breakeven exit, each copy at its own level.
 
         The breakeven idea pointed the other way: a trade whose reason has gone while it
         sits in loss should leave the moment the price comes back, not wait on a distant
-        target. The target moves to the entry plus the dearest live copy's commission and
-        slippage buffer -- the same allowance a breakeven stop gets (see
-        :func:`mt5copier.breakeven.buffer_distance`) -- so the exit really is at nothing
-        lost, on the costliest account. The stop stays where it is, and every copy follows
-        the new target through the ordinary diff. None means done; otherwise why not.
+        target. Each copy's exit is its *own* fill plus its *own* commission and slippage
+        buffer (see :func:`mt5copier.breakeven.buffer_distance`), because fills land apart
+        and an exit measured off anyone else's leaves some account short. The book's own
+        target goes to the farthest of those levels, so the book -- whose close would take
+        every copy with it at market -- never exits before the dearest copy's resting exit
+        has had its chance. A copy whose fill cannot be read right now is measured from the
+        book's entry, and one with no costs on record follows the book's target as a plain
+        mirror. The stop stays where it is. None means done; otherwise why not.
         """
         with self._lock:
             book = self._virtual
@@ -1596,44 +1648,65 @@ class Engine:
                     f"#{ticket}'s stop is already at or past its entry ({p.price_open:g}); "
                     "it cannot lose, so there is nothing for an entry exit to do"
                 )
-            buffer = point = 0.0
-            digits = 0
+            # Each copy's own exit, measured from its own fill. Inverted copies point the
+            # other way -- the mirror swaps this target into their stop -- and are left out.
+            exits: list[tuple[str, int, float]] = []
+            far = point = 0.0
             for cfg in self._cfg.slaves:
+                if cfg.invert:
+                    continue
+                snap = self._snapshots.get(cfg.terminal_id)
+                positions = (snap.open_positions if snap is not None else None) or ()
+                fills = {x.ticket: x.price_open for x in positions}
                 for copy in self._ledger.believed(cfg.terminal_id):
                     if copy.master_ticket != ticket or copy.point <= 0:
                         continue
                     b = buffer_distance(copy, cfg)
-                    if b is None or (point > 0 and b < buffer):
+                    if b is None:
                         continue
-                    buffer, point, digits = b, copy.point, copy.digits
+                    fill = (
+                        fills.get(copy.slave_ticket) if copy.slave_ticket is not None else None
+                    ) or p.price_open
+                    # At least half a point past the fill, so the rounding lands the exit
+                    # a full point onto the profitable side even when the costs round to
+                    # nothing -- the book refuses a target sitting exactly at the entry.
+                    level = stop_past_entry(
+                        copy.type, fill, max(b, copy.point / 2), copy.point, copy.digits
+                    )
+                    exits.append((cfg.terminal_id, copy.master_ticket, level))
+                    if point <= 0 or (level - p.price_open) * sign > (far - p.price_open) * sign:
+                        far, point = level, copy.point
             if point <= 0:
                 return (
                     f"none of #{ticket}'s copies has its costs on record, so the exit "
                     "level cannot be priced; close it by hand instead"
                 )
-            # At least half a point past the entry, so the rounding lands the target a
-            # full point onto the profitable side even when the costs round to nothing --
-            # the book refuses a target sitting exactly at the entry.
-            tp = stop_past_entry(p.type, p.price_open, max(buffer, point / 2), point, digits)
             _, quotes = self._feed_quotes()
             quote = quotes.get(p.symbol)
             if quote is not None:
                 price = quote[0] if p.type is PositionType.BUY else quote[1]
-                if (price - tp) * sign >= 0:
-                    # The feed is already at or past the level, so the exit the target was
-                    # for is available right now -- a target the price has passed could
-                    # never rest anyway. Best effort means taking it: close, at breakeven
-                    # or better, and every copy follows at its own market.
+                if (price - far) * sign >= 0:
+                    # The feed is already at or past the farthest level, so the exit the
+                    # target was for is available right now -- a target the price has
+                    # passed could never rest anyway. Best effort means taking it: close,
+                    # at breakeven or better, and every copy follows at its own market.
                     why = book.close_position(ticket)
                     if why is None:
                         log.info(
                             "direct: #%s was already at its breakeven level %g; "
                             "closed at market instead of parking the target",
                             ticket,
-                            tp,
+                            far,
                         )
                     return why
-            return book.modify_position(ticket, p.sl, tp, tp_breakeven=True)
+            why = book.modify_position(ticket, p.sl, far, tp_breakeven=True)
+            if why is not None:
+                return why
+            # Rest each copy at its own level while the ticket's target sits at the far
+            # one; the diff carries it and a later hand-move of the target clears it.
+            for tid, master_ticket, level in exits:
+                self._ledger.set_breakeven_tp(tid, master_ticket, level, far)
+            return None
 
     def direct_breakevens(self) -> dict[int, float]:
         """Each armed direct breakeven by ticket; empty outside trading mode."""
@@ -1917,13 +1990,35 @@ class Engine:
                 self._be_min_room[key],
             )
 
+        # A direct ticket's armed breakeven reaches every copy, including one that filled
+        # after it was armed: the one price is fanned to any copy not yet carrying it, and
+        # each works out its own level from its own fill below. Only an explicit disarm
+        # clears them -- the book forgetting a fired trigger must not. An inverted copy
+        # points the other way, so the ticket's trigger price means nothing to it: it is
+        # left to the mirror, as its stop and target already are.
+        if self._virtual is not None:
+            armed = self._virtual.breakevens()
+            if armed:
+                for link in links:
+                    if link.cfg.invert:
+                        continue
+                    for copy in self._ledger.believed(link.cfg.terminal_id):
+                        at = armed.get(copy.master_ticket)
+                        if at and not copy.breakeven_at and not copy.breakeven_exempt:
+                            self._ledger.set_breakeven_at(
+                                link.cfg.terminal_id, copy.master_ticket, at
+                            )
+
         for link in links:
             cfg = link.cfg
             copies = self._ledger.believed(cfg.terminal_id)
             if not link.connected or not copies:
                 continue
-            # The master manages some copies: their slave's breakeven leaves them alone.
-            copies = [c for c in copies if not c.master_managed]
+            # The master manages some copies: their slave's R trigger leaves them alone. A
+            # breakeven *price* is honoured on any copy -- armed by hand, by a direct
+            # ticket's breakeven, or by the master's own -- and where the stop then goes is
+            # this copy's own arithmetic either way: its fill, its commission, its buffer.
+            copies = [c for c in copies if not c.master_managed or c.breakeven_at]
             if not copies:
                 continue
             if cfg.breakeven_mode is BreakevenMode.OFF and not any(c.breakeven_at for c in copies):
@@ -2644,7 +2739,24 @@ class Engine:
                 p.type, p.price_open, price, trade.risk_distance, master.breakeven_trigger_r
             ):
                 continue
-            self._send_to_master(master, p, ActionKind.MODIFY_SLTP, to_breakeven=True)
+            if self._send_to_master(master, p, ActionKind.MODIFY_SLTP, to_breakeven=True):
+                # The master's stop goes to *its* entry plus *its* costs, and the mirror
+                # alone would park every copy there -- a copy that filled worse would then
+                # exit at a small loss plus its own commission. So the trigger fans out:
+                # each copy armed here works out its own level from its own fill and
+                # floors the mirrored stop with it (see ``_arm_breakevens``). Inverted
+                # copies point the other way and stay with the mirror.
+                for cfg in self._cfg.slaves:
+                    if cfg.invert:
+                        continue
+                    for copy in self._ledger.believed(cfg.terminal_id):
+                        if (
+                            copy.master_ticket == p.ticket
+                            and not copy.breakeven_at
+                            and not copy.breakeven_exempt
+                            and copy.breakeven_sl == 0.0
+                        ):
+                            self._ledger.set_breakeven_at(cfg.terminal_id, p.ticket, p.price_open)
 
     def _send_to_master(
         self, master: TerminalConfig, p: Position, op: ActionKind, **kw: object
@@ -2791,11 +2903,6 @@ class Engine:
             copy = self._ledger.get_position(terminal_id, master_ticket)
             if copy is None:
                 return "that position is not one of the copier's copies"
-            if price and copy.master_managed:
-                return (
-                    "the master manages this copy, so it follows the master's stop rather than "
-                    "a breakeven of its own"
-                )
             if price:
                 snap = self._snapshots.get(terminal_id)
                 positions = (snap.open_positions if snap is not None else None) or ()
@@ -2978,7 +3085,10 @@ class Engine:
             order_type=action.order_type,
             entry=action.entry,
             sl=action.sl,
-            tp=action.tp,
+            # A breakeven exit rests at the copy's own level; the action's tp stays the
+            # ticket's target, which is what belief records, so the swap happens here and
+            # the diff stays quiet while that target holds.
+            tp=action.breakeven_tp or action.tp,
             expiration_utc=action.expiration_utc,
             master_volume=action.master_volume,
             sizing_basis=action.sizing_basis,

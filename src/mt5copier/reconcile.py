@@ -157,6 +157,12 @@ class Action:
     the target moved: the person's exact price goes out as written, never re-padded. See
     :attr:`CopiedPosition.padded_tp`."""
 
+    breakeven_tp: float = 0.0
+    """MODIFY_SLTP: the copy's own breakeven exit, sent in place of ``tp`` -- which stays the
+    ticket's target, the level belief records, so the mirror stays quiet while that target
+    holds. Passed only while it does; 0 once the person moves the target, which clears the
+    exit from belief too. See :attr:`CopiedPosition.breakeven_tp`."""
+
     skip_reason: SkipReason | None = None
     unprotected: bool = False
     """True when this would leave the slave holding a position with no stop loss -- either by
@@ -247,8 +253,11 @@ class CopiedPosition:
     slave's commission into a breakeven distance."""
     master_managed: bool = True
     """Whether the master manages this copy: it follows the master's stop and target moves and
-    partial closes, and its slave's own breakeven leaves it alone. Otherwise its slave manages
-    it. Fixed when the copy opens, so a settings change reaches only trades opened after it."""
+    partial closes, and its slave's R trigger leaves it alone. Otherwise its slave manages it.
+    A breakeven *price* (``breakeven_at``) is honoured either way: where the stop then goes is
+    this copy's own arithmetic -- its fill, its commission -- whoever manages it, and the floor
+    it sets only ever tightens the mirrored stop. Fixed when the copy opens, so a settings
+    change reaches only trades opened after it."""
     commission_per_lot: float = 0.0
     """The round-turn commission per lot this copy pays, from its own opening deal: what that
     deal was charged, doubled for the way out, over the lots it filled. 0 when unknown -- a
@@ -266,7 +275,17 @@ class CopiedPosition:
     """Set by hand on one copy: breakeven never triggers on it, whatever the slave's setting."""
     breakeven_at: float = 0.0
     """Set by hand on one copy: the price at which it goes to breakeven, in place of the
-    slave's R trigger, and whether or not the slave has breakeven on. 0 is unset."""
+    slave's R trigger, and whether or not the slave has breakeven on. 0 is unset. A direct
+    ticket's armed breakeven and the master's own breakeven arm this too, one price fanned
+    to every copy, each then working out its own level from its own fill."""
+    breakeven_tp: float = 0.0
+    """The copy's own breakeven exit: its fill plus its commission and slippage buffer, set
+    when a direct ticket's target is moved to the entry (see ``Engine.direct_exit_at_entry``).
+    The copy rests at this level while the ticket's target stays at ``breakeven_tp_base``;
+    the person moving the target afterwards clears it, and their price goes out as written.
+    0 for a copy exiting at the ticket's own target."""
+    breakeven_tp_base: float = 0.0
+    """The ticket's target (slave-facing) that ``breakeven_tp`` rides on; 0 with it."""
     book_fraction: float = 0.0
     """A profit booking waiting to be sent: the fraction of the slave position to close,
     set when breakeven fires on a slave that books. 0 when there is none."""
@@ -729,6 +748,15 @@ def reconcile_slave(
                 slave_sl, slave_tp, follow = floored, c.synced_tp, True
         else:
             slave_sl = protective_sl(slave_sl, c.breakeven_sl, c.type)
+        # A breakeven exit rests at this copy's own level while the ticket's target stays on
+        # the price it was asked at. The moment the target moves off that price it is the
+        # person's own again: the exit is dropped from the action, which clears it from
+        # belief when the mirrored move lands (see apply_result).
+        breakeven_tp = (
+            c.breakeven_tp
+            if c.breakeven_tp != 0.0 and _same(slave_tp, c.breakeven_tp_base, _PRICE_EPS)
+            else 0.0
+        )
         if not (
             _same(slave_sl, c.synced_sl, _PRICE_EPS) and _same(slave_tp, c.synced_tp, _PRICE_EPS)
         ):
@@ -748,6 +776,7 @@ def reconcile_slave(
                     # The resting pad holds only while the ticket's target does: a target the
                     # person moved is their exact price, sent as written by the worker.
                     padded_tp=c.padded_tp if _same(slave_tp, c.synced_tp, _PRICE_EPS) else 0.0,
+                    breakeven_tp=breakeven_tp,
                     skip_reason=None if follow else SkipReason.SLTP_SYNC_DISABLED,
                     # Mirroring is mirroring: a master that clears its stop leaves the copy
                     # unprotected too, because the alternative is a copy that exits where the
@@ -1386,6 +1415,17 @@ class CopyLedger:
         self._store.update(terminal_id, master_ticket, breakeven_sl=sl)
         self._last.pop((terminal_id, master_ticket, ActionKind.MODIFY_SLTP), None)
 
+    def set_breakeven_tp(
+        self, terminal_id: str, master_ticket: int, tp: float, base: float
+    ) -> None:
+        """Record one copy's own breakeven exit: the level it rests at while the ticket's
+        target stays at ``base``. Nothing is sent from here, as with the floor: the next diff
+        sees the ticket's target move to ``base`` and derives the ``MODIFY_SLTP`` that rests
+        the copy's own level. The last reported stop move is forgotten for the same reason as
+        :meth:`set_breakeven`: a level pair already tried must not swallow this one."""
+        self._store.update(terminal_id, master_ticket, breakeven_tp=tp, breakeven_tp_base=base)
+        self._last.pop((terminal_id, master_ticket, ActionKind.MODIFY_SLTP), None)
+
     def request_close(self, terminal_id: str, master_ticket: int) -> bool:
         """Close one copy -- cancel it, if it is resting -- whatever its master trade does.
         Nothing is sent from here: the next diff derives the ``CLOSE`` or ``CANCEL`` from the
@@ -1984,6 +2024,12 @@ class CopyLedger:
                 # or 0 when the target went out as the ticket's own.
                 "padded_tp": result.padded_tp or 0.0,
             }
+            if result.op is ActionKind.MODIFY_SLTP:
+                # The breakeven exit the modify left resting, or 0: a modify that went out
+                # without one means the ticket's target moved, and the person's own price is
+                # what the copy rests at from here on.
+                changes["breakeven_tp"] = last.breakeven_tp
+                changes["breakeven_tp_base"] = last.tp if last.breakeven_tp else 0.0
             if result.op is ActionKind.MODIFY_ORDER:
                 changes["synced_expiration"] = last.expiration_utc
                 if not self._is_order(last.terminal_id, last.master_ticket):
