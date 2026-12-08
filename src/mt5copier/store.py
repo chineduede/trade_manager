@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS copies (
     breakeven_sl  REAL    NOT NULL DEFAULT 0,
     breakeven_exempt INTEGER NOT NULL DEFAULT 0,
     breakeven_at  REAL    NOT NULL DEFAULT 0,
+    breakeven_tp  REAL    NOT NULL DEFAULT 0,
+    breakeven_tp_base REAL NOT NULL DEFAULT 0,
     book_fraction REAL    NOT NULL DEFAULT 0,
     book_tries    INTEGER NOT NULL DEFAULT 0,
     booked        INTEGER NOT NULL DEFAULT 0,
@@ -90,6 +92,8 @@ _ADDED_COLUMNS = (
     ("copies", "guard_close", "INTEGER NOT NULL DEFAULT 0"),
     ("copies", "synced_expiration", "INTEGER NOT NULL DEFAULT 0"),
     ("copies", "padded_tp", "REAL NOT NULL DEFAULT 0"),
+    ("copies", "breakeven_tp", "REAL NOT NULL DEFAULT 0"),
+    ("copies", "breakeven_tp_base", "REAL NOT NULL DEFAULT 0"),
 )
 """Columns added after the table first shipped, for breakeven and booking at it. The defaults
 read as "not known" and "not triggered", which is what an older copy is."""
@@ -152,6 +156,10 @@ class Copy:
     breakeven_sl: float = 0.0
     breakeven_exempt: bool = False
     breakeven_at: float = 0.0
+    breakeven_tp: float = 0.0
+    breakeven_tp_base: float = 0.0
+    """The copy's own breakeven exit and the ticket target it rides on; see
+    :attr:`mt5copier.reconcile.CopiedPosition.breakeven_tp`."""
     book_fraction: float = 0.0
     book_tries: int = 0
     booked: bool = False
@@ -182,6 +190,8 @@ class Copy:
             breakeven_sl=self.breakeven_sl,
             breakeven_exempt=self.breakeven_exempt,
             breakeven_at=self.breakeven_at,
+            breakeven_tp=self.breakeven_tp,
+            breakeven_tp_base=self.breakeven_tp_base,
             book_fraction=self.book_fraction,
             book_tries=self.book_tries,
             booked=self.booked,
@@ -252,8 +262,9 @@ class MappingStore(SqliteStore):
                     synced_expiration,
                     point, digits, risk_distance, price_value, commission_per_lot, padded_tp,
                     master_managed, breakeven_sl, breakeven_exempt, breakeven_at,
+                    breakeven_tp, breakeven_tp_base,
                     book_fraction, book_tries, booked, guard_close, opened_at, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     stamped.terminal_id,
@@ -279,6 +290,8 @@ class MappingStore(SqliteStore):
                     stamped.breakeven_sl,
                     int(stamped.breakeven_exempt),
                     stamped.breakeven_at,
+                    stamped.breakeven_tp,
+                    stamped.breakeven_tp_base,
                     stamped.book_fraction,
                     stamped.book_tries,
                     int(stamped.booked),
@@ -634,6 +647,8 @@ def _from_row(row: sqlite3.Row) -> Copy:
         breakeven_sl=float(row["breakeven_sl"]),
         breakeven_exempt=bool(row["breakeven_exempt"]),
         breakeven_at=float(row["breakeven_at"]),
+        breakeven_tp=float(row["breakeven_tp"]),
+        breakeven_tp_base=float(row["breakeven_tp_base"]),
         book_fraction=float(row["book_fraction"]),
         book_tries=int(row["book_tries"]),
         booked=bool(row["booked"]),

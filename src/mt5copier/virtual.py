@@ -397,10 +397,13 @@ class VirtualBook:
                     f"past the entry, so it stays at {p.sl:g}"
                 )
                 continue
+            # The book's own breakeven is its entry: the virtual fill pays no commission.
+            # Each copy goes to its own level instead -- its fill plus its costs -- set by
+            # the engine's breakeven pass, which floors this mirrored stop per copy.
             self._positions[ticket] = replace(p, sl=p.price_open)
             events.append(
-                f"#{ticket} {p.symbol} breakeven at {at:g} fired: "
-                f"the stop moved to the entry {p.price_open:g}"
+                f"#{ticket} {p.symbol} breakeven at {at:g} fired: the book's stop moved to "
+                f"the entry {p.price_open:g}; each copy holds its own cost-covered level"
             )
 
         for ticket in sorted(self._positions):

@@ -26,8 +26,11 @@ from mt5copier.engine import Engine
 from mt5copier.protocol import (
     ActionKind,
     Candle,
+    OrderCommand,
+    OrderResult,
     OrderType,
     Position,
+    PositionLive,
     PositionType,
     Quote,
     RatesRequest,
@@ -306,6 +309,218 @@ def test_exit_at_entry_refuses_a_trade_already_past_the_level(engine: Engine) ->
     engine.virtual_tick()
     why = engine.direct_exit_at_entry(1)
     assert why is not None and "close it instead" in why
+
+
+# --- breakeven lands on each copy's own fill ---------------------------------------------------
+#
+# Two live slaves of the one book: fills land apart, so a level measured on anyone else's
+# fill books a loss on the copy that filled worse. Live rather than dry-run, because what is
+# asserted is the OrderCommand each worker is handed -- its own level, not the book's.
+
+
+@pytest.fixture
+def pair(exe: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Engine:
+    cfg = AppConfig(
+        mode=AppMode.TRADING,
+        copying_enabled=True,
+        dry_run=False,
+        terminals={
+            SLAVE: TerminalConfig(terminal_id=SLAVE, label="Beta", exe_path=exe, role=Role.SLAVE),
+            OTHER: TerminalConfig(terminal_id=OTHER, label="Gamma", exe_path=exe, role=Role.SLAVE),
+        },
+    )
+    eng = Engine(
+        cfg,
+        state_path=tmp_path / "dryrun.db",
+        mapping_path=tmp_path / "mapping.db",
+        shared_db=SharedDb(tmp_path / "guard_state.db"),
+        history_path=tmp_path / "history.db",
+        virtual_path=tmp_path / "virtual_master.json",
+    )
+    monkeypatch.setattr(
+        eng,
+        "_spawn_worker",
+        lambda tcfg: eng._workers.__setitem__(tcfg.terminal_id, FakeWorker(tcfg.terminal_id)),
+    )
+    eng.sync()
+    return eng
+
+
+def _holds(
+    engine: Engine,
+    tid: str,
+    *,
+    ticket: int,
+    fill: float,
+    current: float,
+    quotes: tuple[Quote, ...] = (),
+    seq: int = 1,
+) -> None:
+    """Seed one slave's snapshot: connected, holding its copy at its own fill."""
+    engine._snapshots[tid] = Snapshot(
+        terminal_id=tid,
+        state=WorkerState.CONNECTED,
+        seq=seq,
+        balance=10_000.0,
+        open_positions=(
+            Position(
+                ticket=ticket,
+                symbol="EURUSD",
+                type=PositionType.BUY,
+                volume=1.0,
+                price_open=fill,
+                sl=1.08000,
+                time=1_700_000_000,
+            ),
+        ),
+        live_positions=(PositionLive(ticket=ticket, price_current=current),),
+        pending_orders=(),
+        quotes=quotes,
+    )
+    engine._received_at[tid] = time.monotonic()
+
+
+def _sent(engine: Engine, tid: str) -> list[OrderCommand]:
+    q = engine._workers[tid].cmd_q
+    sent = [c for c in q.sent if isinstance(c, OrderCommand)]  # type: ignore[union-attr]
+    q.sent.clear()  # type: ignore[union-attr]
+    return sent
+
+
+def _filled(engine: Engine, tid: str, cmd: OrderCommand, *, ticket: int, fill: float) -> None:
+    """Answer one slave's OPEN as its broker would: its own fill, its own costs on the deal
+    ($3.50 in on 1 lot: $7 a lot there and back, 0.00007 of EURUSD)."""
+    engine._on_result(
+        OrderResult(
+            command_id=cmd.command_id,
+            terminal_id=tid,
+            op=cmd.op,
+            master_ticket=cmd.master_ticket,
+            ok=True,
+            slave_ticket=ticket,
+            price=fill,
+            filled_volume=1.0,
+            commission=3.5,
+            point=0.00001,
+            digits=5,
+            price_value=100_000.0,
+        )
+    )
+
+
+def _ok_modify(engine: Engine, tid: str, cmd: OrderCommand) -> None:
+    engine._on_result(
+        OrderResult(
+            command_id=cmd.command_id,
+            terminal_id=tid,
+            op=cmd.op,
+            master_ticket=cmd.master_ticket,
+            ok=True,
+            slave_ticket=cmd.slave_ticket,
+        )
+    )
+
+
+def _pair_holding(pair: Engine, *, current: float = 1.08520, seq: int = 2) -> None:
+    """Both slaves hold their copies: Beta filled 2 points worse than the book's 1.08520,
+    Gamma 2 points better. Beta's snapshot stays the feed."""
+    quote = Quote(symbol="EURUSD", bid=current - 0.00020, ask=current)
+    _holds(pair, SLAVE, ticket=901, fill=1.08540, current=current, quotes=(quote,), seq=seq)
+    _holds(pair, OTHER, ticket=902, fill=1.08500, current=current, seq=seq)
+
+
+def _pair_opens(pair: Engine) -> None:
+    """The book buys 1 lot of EURUSD at 1.08520; each slave fills at its own price."""
+    for tid, quotes in ((SLAVE, (EURUSD_QUOTE,)), (OTHER, ())):
+        pair._snapshots[tid] = Snapshot(
+            terminal_id=tid,
+            state=WorkerState.CONNECTED,
+            seq=1,
+            balance=10_000.0,
+            open_positions=(),
+            live_positions=(),
+            pending_orders=(),
+            quotes=quotes,
+        )
+        pair._received_at[tid] = time.monotonic()
+    pair.virtual_tick()  # baseline
+    assert pair.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 1.09500) is None
+    pair.virtual_tick()
+    (open_b,) = _sent(pair, SLAVE)
+    (open_g,) = _sent(pair, OTHER)
+    _filled(pair, SLAVE, open_b, ticket=901, fill=1.08540)
+    _filled(pair, OTHER, open_g, ticket=902, fill=1.08500)
+    _pair_holding(pair)
+
+
+def test_a_fired_breakeven_moves_each_copy_to_its_own_fill_plus_costs(pair: Engine) -> None:
+    """The book's stop goes to its entry -- the virtual fill pays nothing -- and each copy is
+    floored at its own fill plus its own costs. Beta filled worse: the bare entry would book
+    2 points plus its whole commission as a loss; its floor holds above the mirror. Gamma
+    filled better: the mirrored entry already locks more than its costs and wins as the
+    tighter stop."""
+    _pair_opens(pair)
+    assert pair.set_direct_breakeven_at(1, 1.08700) is None
+    for tid in (SLAVE, OTHER):
+        copy = pair._ledger.get_position(tid, 1)
+        assert copy is not None and copy.breakeven_at == 1.08700, "the one price, fanned out"
+    _pair_holding(pair, current=1.08720, seq=3)  # the bid, 2 points under, touches 1.08700
+    pair.virtual_tick()
+    assert pair.direct_positions()[0].sl == 1.08520, "the book's own breakeven is its entry"
+    for _ in range(3):  # floors, mirrors and answers settle over a few ticks
+        for tid in (SLAVE, OTHER):
+            for cmd in _sent(pair, tid):
+                if cmd.op is ActionKind.MODIFY_SLTP:
+                    _ok_modify(pair, tid, cmd)
+        pair.virtual_tick()
+    beta = pair._ledger.get_position(SLAVE, 1)
+    gamma = pair._ledger.get_position(OTHER, 1)
+    assert beta is not None and gamma is not None
+    assert beta.breakeven_sl == pytest.approx(1.08547), "its own fill 1.08540 + 7 points"
+    assert beta.synced_sl == pytest.approx(1.08547)
+    assert gamma.synced_sl == pytest.approx(1.08520), "the mirror, tighter than its 1.08507"
+
+
+def test_arming_a_breakeven_inside_a_copys_costs_is_refused_naming_it(pair: Engine) -> None:
+    _pair_opens(pair)
+    why = pair.set_direct_breakeven_at(1, 1.08530)
+    assert why is not None and "Beta" in why and "1.08547" in why
+    copy = pair._ledger.get_position(SLAVE, 1)
+    assert copy is not None and copy.breakeven_at == 0.0, "nothing armed anywhere"
+    assert pair.direct_breakevens() == {}
+
+
+def test_exit_at_entry_rests_each_copy_at_its_own_level(pair: Engine) -> None:
+    """Each copy's exit is its own fill plus its own costs; the book's target sits at the
+    farthest of them, so its close can never cut the dearer copy short. The ticket's target
+    is what belief records, so the resting own-level is not fought on the next tick; a
+    target then moved by hand goes out as written and clears the exits."""
+    _pair_opens(pair)
+    assert pair.direct_exit_at_entry(1) is None
+    assert pair.direct_positions()[0].tp == pytest.approx(1.08547), "the farthest copy's level"
+    pair.virtual_tick()
+    (to_beta,) = [c for c in _sent(pair, SLAVE) if c.op is ActionKind.MODIFY_SLTP]
+    (to_gamma,) = [c for c in _sent(pair, OTHER) if c.op is ActionKind.MODIFY_SLTP]
+    assert to_beta.tp == pytest.approx(1.08547), "its own fill 1.08540 + 7 points"
+    assert to_gamma.tp == pytest.approx(1.08507), "its own fill 1.08500 + 7 points"
+    _ok_modify(pair, SLAVE, to_beta)
+    _ok_modify(pair, OTHER, to_gamma)
+    pair.virtual_tick()
+    assert _sent(pair, SLAVE) == [] and _sent(pair, OTHER) == [], "resting levels are at peace"
+    gamma = pair._ledger.get_position(OTHER, 1)
+    assert gamma is not None
+    assert gamma.synced_tp == pytest.approx(1.08547), "belief holds the ticket's target"
+    assert gamma.breakeven_tp == pytest.approx(1.08507)
+
+    assert pair.modify_direct(1, 1.08000, 1.09000) is None
+    pair.virtual_tick()
+    (moved_b,) = [c for c in _sent(pair, SLAVE) if c.op is ActionKind.MODIFY_SLTP]
+    (moved_g,) = [c for c in _sent(pair, OTHER) if c.op is ActionKind.MODIFY_SLTP]
+    assert moved_b.tp == moved_g.tp == pytest.approx(1.09000), "a moved target goes as written"
+    _ok_modify(pair, SLAVE, moved_b)
+    _ok_modify(pair, OTHER, moved_g)
+    gamma = pair._ledger.get_position(OTHER, 1)
+    assert gamma is not None and gamma.breakeven_tp == 0.0, "the exit is cleared with it"
 
 
 def test_cancel_mirrors_as_a_cancel(engine: Engine) -> None:
