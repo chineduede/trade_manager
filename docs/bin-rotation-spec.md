@@ -338,7 +338,14 @@ possibility of veto. Moves between bins stay proposal-only; what automates is jo
 - **Validity is structural**: the store's parse only surfaces joins whose bin stands,
   whose key is unbinned and whose flag is up — a join overtaken by the world reads as
   gone, and `complete_join` re-validates inside the write, multi-window safe.
-- **Activation stays a person's click, always.** Membership automates; trading never.
+- **Activation stays a person's click by default.** Membership automates; trading
+  automates only by explicit opt-in: the Period dialog's *auto handover* tick (off by
+  default, 2026-12-08) lets the engine make exactly the move the page advises when the
+  period is up — activate the most idle resting bin, at the outgoing bin's next flat
+  moment, waking closed terminals first, through the click's own gates. A *stopped*
+  wheel is never resumed by itself either way: the breaker's cooldown-and-confirm
+  remains a person's deliberate act, because the loss happened to the trader, not the
+  bin.
 
 ### What it deliberately does not do
 
