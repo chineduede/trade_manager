@@ -24,7 +24,7 @@ from __future__ import annotations
 import os
 import queue
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -114,6 +114,9 @@ class _Session:
         self._symbols_pushed = False
         """Whether this connection's symbol catalog has ridden a snapshot yet; reset on
         connect, so every (re)connect pushes the broker's current list exactly once."""
+        self._printed_digits: dict[str, int] = {}
+        """Broker name -> the deepest decimals its recent bars actually print, read once per
+        symbol for :meth:`_grid_capped`. A symbol's grid does not change mid-session."""
 
     def connect(self) -> tuple[bool, str | None]:
         """Call ``initialize(path=...)``. Returns (ok, error message).
@@ -284,7 +287,7 @@ class _Session:
         if info is None:
             return None
         try:
-            return SymbolFacts(
+            facts = SymbolFacts(
                 name=str(getattr(info, "name", name)),
                 volume_min=float(info.volume_min),
                 volume_max=float(info.volume_max),
@@ -297,6 +300,48 @@ class _Session:
         except (AttributeError, TypeError, ValueError) as exc:
             log.warning("unusable symbol_info for %r: %s", name, exc)
             return None
+        return self._grid_capped(facts)
+
+    def _grid_capped(self, facts: SymbolFacts) -> SymbolFacts:
+        """The facts, their claimed precision capped by the grid the symbol actually trades on.
+
+        Some brokers stamp more digits on a symbol than its prices ever print: BrightFunded's
+        EURJPY claims digits=5, point=1e-5, while every quote lands on 0.001. Taken at face
+        value, every point-counted setting on such a broker -- the slippage buffer sizing
+        reserves, breakeven's slippage allowance -- means a few hundredths of what the person
+        configured. The symbol's own recent bars are the broker's record of what actually
+        prints, so ``digits`` and ``point`` are capped there, and ``point_scale`` keeps the
+        claimed-unit ratio for the one field MT5 itself counts in claimed points (deviation).
+
+        Evidence is read once per symbol (:attr:`_printed_digits`); a read that yields nothing
+        leaves the claim alone and looks again next time. The cap only ever narrows on clean
+        evidence -- see :func:`_printed_decimals` -- and an honest catalog shows its full depth
+        in its own bars and passes through untouched."""
+        if facts.digits <= 0 or facts.point <= 0:
+            return facts
+        seen = self._printed_digits.get(facts.name)
+        if seen is None:
+            try:
+                # The last 60 one-minute bars: 240 prices, plenty to show the grid.
+                rows = self._mt5.copy_rates_from_pos(facts.name, 1, 0, 60)
+            except Exception as exc:
+                log.debug("grid evidence for %r would not read: %r", facts.name, exc)
+                rows = None
+            if rows is None or not len(rows):
+                return facts
+            seen = _printed_depth(
+                (float(row[field]) for row in rows for field in ("open", "high", "low", "close")),
+                facts.digits,
+            )
+            self._printed_digits[facts.name] = seen
+        if seen >= facts.digits:
+            return facts
+        step = 10.0**-seen
+        point, scale = facts.point, 1
+        if point < step:
+            scale = round(step / point)
+            point = step
+        return replace(facts, digits=seen, point=point, point_scale=scale)
 
     def tick(self, name: str) -> tuple[float, float] | None:
         """Current ``(bid, ask)``. Re-read on every reprice; never cached."""
@@ -600,18 +645,14 @@ class _Session:
             for row in rows
         )
         if meta is not None and candles and meta.digits > 0:
-            # Some brokers stamp more digits on a symbol than its prices ever use:
-            # BrightFunded's EURJPY claims digits=5, point=1e-5, while every quote lands
-            # on 0.001. Taken at face value that prints the axis as 174.37200 and calls
-            # a 22.5-pip stop "2250 pips". The bars are the broker's own record of what
-            # actually prints, so the meta never claims finer than they do; an honest
-            # catalog shows its full depth in the bars and passes through untouched.
-            seen = 1
-            for candle in candles:
-                for value in (candle.open, candle.high, candle.low, candle.close):
-                    seen = max(seen, _printed_decimals(value))
-                if seen >= meta.digits:
-                    break
+            # The same cap :meth:`_grid_capped` puts on the facts, taken again from the
+            # charted bars themselves: these are the exact prices the axis will print and
+            # the pips will measure, so the meta never claims finer than they do. Taken
+            # at face value, an inflated claim printed the axis as 174.37200 and called
+            # a 22.5-pip stop "2250 pips".
+            seen = _printed_depth(
+                (v for c in candles for v in (c.open, c.high, c.low, c.close)), meta.digits
+            )
             if seen < meta.digits:
                 point = meta.point
                 if 0 < point < 10.0**-seen:
@@ -1040,6 +1081,18 @@ def _printed_decimals(value: float) -> int:
         return 17
     _, dot, frac = text.partition(".")
     return 0 if not dot or frac == "0" else len(frac)
+
+
+def _printed_depth(prices: Iterable[float], claimed: int) -> int:
+    """The deepest :func:`_printed_decimals` among ``prices``, never below 1, scanning no
+    further than ``claimed`` -- the claim being tested, past which more depth changes
+    nothing."""
+    seen = 1
+    for value in prices:
+        seen = max(seen, _printed_decimals(value))
+        if seen >= claimed:
+            break
+    return seen
 
 
 def run_worker(

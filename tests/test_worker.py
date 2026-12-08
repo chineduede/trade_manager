@@ -1105,7 +1105,10 @@ def test_rates_are_read_on_the_resolved_symbol(tmp_path: Path) -> None:
     got = session.read_rates(RatesRequest(symbol="EURUSD", timeframe=5, count=2, symbol_suffix="m"))
     assert not isinstance(got, str)
     candles, meta = got
-    assert mt5.rates_calls == [("EURUSDm", 5, 0, 2)], "read on the broker's own name"
+    # The first read is symbol_facts' one-time grid probe (M1), then the chart's own ask.
+    assert mt5.rates_calls == [("EURUSDm", 1, 0, 60), ("EURUSDm", 5, 0, 2)], (
+        "read on the broker's own name"
+    )
     assert [c.ts for c in candles] == [1_700_000_000, 1_700_000_060]
     assert (candles[0].open, candles[0].high, candles[0].low, candles[0].close) == (
         1.08437,
@@ -1167,6 +1170,53 @@ def test_rates_meta_keeps_the_claim_when_a_bar_prints_float_dust(tmp_path: Path)
     assert not isinstance(got, str)
     _, meta = got
     assert meta is not None and meta.digits == 5
+
+
+def test_symbol_facts_cap_their_claim_at_the_traded_grid(tmp_path: Path) -> None:
+    # The money-math side of the same lie: on a broker claiming digits=5/point=1e-5 for a
+    # 0.001-grid pair, "3 points of slippage buffer" would mean 3e-5 of price -- nothing.
+    # The facts heal at the source, so sizing's reserve, breakeven's buffer and the point
+    # latched on each copy all speak the real grid; point_scale keeps the claimed-unit
+    # ratio for the one field MT5 counts in claimed points (deviation).
+    mt5 = RatesMT5(
+        rates=[
+            {
+                "time": 1_700_000_000,
+                "open": 174.353,
+                "high": 174.372,
+                "low": 174.128,
+                "close": 174.355,
+            },
+        ],
+        names=("EURJPYm",),
+        ticks={"EURJPYm": FakeTick(bid=174.372, ask=174.379)},
+        symbol_info_data={
+            "EURJPYm": FakeSymbolInfo(
+                name="EURJPYm", digits=5, point=0.00001, trade_tick_size=0.00001
+            )
+        },
+    )
+    session = _Session(mt5, Path("x.exe"))
+    session.connect()
+    facts = session.symbol_facts("EURJPYm")
+    assert facts is not None
+    assert (facts.digits, facts.point, facts.point_scale) == (3, 0.001, 100)
+    probes = len(mt5.rates_calls)
+    assert session.symbol_facts("EURJPYm") == facts
+    assert len(mt5.rates_calls) == probes, "the grid is read once per symbol"
+
+
+def test_symbol_facts_keep_the_claim_until_evidence_reads(tmp_path: Path) -> None:
+    # No bars yet (a just-selected symbol): the claim stands, nothing is cached, and the
+    # next ask reads the evidence that has since appeared.
+    session, mt5 = rates_session(None)
+    facts = session.symbol_facts("EURUSDm")
+    assert facts is not None
+    assert (facts.digits, facts.point, facts.point_scale) == (5, 0.0001, 1)
+    mt5._rates = [{"time": 1_700_000_000, "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.08}]
+    healed = session.symbol_facts("EURUSDm")
+    assert healed is not None
+    assert (healed.digits, healed.point, healed.point_scale) == (2, 0.01, 100)
 
 
 def test_rates_for_a_symbol_the_broker_lacks_answer_why(tmp_path: Path) -> None:

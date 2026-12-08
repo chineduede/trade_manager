@@ -49,6 +49,13 @@ class SymbolFacts:
     """``symbol_info.expiration_mode`` -- which pending-order lifetimes the broker permits on
     this symbol, as a bitmask (:class:`mt5copier.execution.SymbolExpiration`). Not sizing, but
     read from the same ``symbol_info`` call everything else here comes from."""
+    point_scale: int = 1
+    """How many of the broker's *claimed* points make one ``point`` as these facts state it.
+
+    1 on an honest catalog. When a broker stamps more digits on a symbol than its prices
+    ever print, ``point`` and ``digits`` here are capped at the printed grid -- but MT5
+    itself still counts request fields like ``deviation`` in the claimed unit, so a count
+    meant in real points multiplies by this before it rides a request."""
 
 
 class SizingFailure(StrEnum):

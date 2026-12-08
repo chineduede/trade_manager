@@ -26,6 +26,14 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " — the chart axis read 174.37200 and a 22.5-pip stop read “2250 pips”."
             " The chart's own bars now cap the claimed precision, so the axis, the"
             " bid/ask line and the pip arithmetic all speak the pair's real grid.",
+            "Point-counted settings mean real points again on those brokers. On an"
+            " inflated catalog, a slippage buffer of “3 points” was worth 3"
+            " hundred-thousandths of a yen — no reserve in sizing, no allowance in a"
+            " breakeven stop — and the allowed deviation on a market order was"
+            " ~nothing. Each symbol's own recent bars now tell the terminal's worker"
+            " the grid the symbol actually trades on; buffers, breakeven and"
+            " deviation are counted on it, and an honest broker is left exactly"
+            " as before.",
         ),
     ),
     (
