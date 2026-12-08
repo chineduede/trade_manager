@@ -18,6 +18,26 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.5",
+        "2026-12-08",
+        (
+            "The book's row actions are two buttons, always the same two: Close and"
+            " Modify. The ⋯ menu is gone — Modify opens a small flow that starts"
+            " from intent: Breakeven, Take partials, or Modify SL / TP. Breakeven"
+            " offers now, at a price, or TP breakeven, and then a partial as its"
+            " next step; a partial offers banking the rest to breakeven right"
+            " after. Either way one Do it fires the lot — the slice leaves first,"
+            " at the market, then the stop or the target moves — and each step"
+            " answers with its own toast. Modify SL / TP closes the dialog and"
+            " hands the trade to the chart panel, draggable lines and all, as"
+            " before.",
+            "An armed breakeven now reads as a tag, not as button text. The new"
+            " Tags column carries “BE @ level” beside the trade, so the buttons"
+            " never change size or words — and later states have a column to land"
+            " in.",
+        ),
+    ),
+    (
         "0.2.4",
         "2026-12-08",
         (

@@ -742,67 +742,382 @@ function openCopiesMenu(r, anchor) {
   menu.style.top = y + 'px';
 }
 
-function openBookActions(r, anchor) {
-  // The card menu's element, reused — same look, same close-anywhere behaviour as the
-  // copies menu beside it. Every action keeps its explanation as a muted second line.
-  var menu = $('ctx-menu');
-  menu.dataset.owner = 'actions:' + r.ticket;
-  menu.textContent = '';
+// --- the modify flow ------------------------------------------------------------------------
+// One Modify button, one dialog, three intents. Breakeven and partials are steps of the
+// same flow — pick either first and the other offers itself before anything fires — and
+// everything chosen runs in one go: the slice leaves first, at the market, then the stop
+// or the target moves. Moving the levels by hand is the third door and the only one that
+// needs the chart, so the dialog closes and the modify panel takes the trade.
+
+function flowSub(r) {
+  // The trade's one-line passport, on every screen: side, size, where it got in, where
+  // the market is. The screens below never repeat these numbers.
+  var sub = document.createElement('span');
+  sub.className = 'flow-sub mono';
+  var side = document.createElement('span');
+  side.className = r.side === 'buy' ? 'side-buy' : 'side-sell';
+  side.textContent = r.side;
+  sub.appendChild(side);
+  sub.appendChild(document.createTextNode(
+    ' · ' + r.lots + ' lot' + (r.lots === 1 ? '' : 's') + ' · in at ' + px(r.entry)
+    + (r.now === null || r.now === undefined ? '' : ' · now ' + px(r.now))));
+  return sub;
+}
+
+function flowBack(label, fn) {
+  var b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'flow-back';
+  b.textContent = '‹ ' + label;
+  b.addEventListener('click', fn);
+  return b;
+}
+
+function flowNote(text, cls) {
+  var n = document.createElement('span');
+  n.className = 'flow-note' + (cls ? ' ' + cls : '');
+  n.textContent = text;
+  return n;
+}
+
+function flowField(id, label, value, placeholder) {
+  var field = document.createElement('div');
+  field.className = 'field';
+  var lab = document.createElement('label');
+  lab.className = 'flabel';
+  lab.setAttribute('for', id);
+  lab.textContent = label;
+  var input = document.createElement('input');
+  input.id = id;
+  input.autocomplete = 'off';
+  input.inputMode = 'decimal';
+  if (placeholder) input.placeholder = placeholder;
+  input.value = value || '';
+  field.appendChild(lab);
+  field.appendChild(input);
+  return { el: field, input: input };
+}
+
+function chipRow(labels, picked, onPick) {
+  // The quick picks over a free field: pressing one writes the field, typing clears the
+  // press. Styled like the ticket's segmented rows, sized for a dialog.
+  var row = document.createElement('div');
+  row.className = 'chip-row';
+  row.setAttribute('role', 'group');
+  labels.forEach(function (word) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = word;
+    b.setAttribute('aria-pressed', String(word === picked));
+    b.addEventListener('click', function () { onPick(word); });
+    row.appendChild(b);
+  });
+  return row;
+}
+
+function syncChips(row, picked) {
+  Array.prototype.forEach.call(row.children, function (b) {
+    b.setAttribute('aria-pressed', String(b.textContent === picked));
+  });
+}
+
+function planBox(lines) {
+  // What Do it will fire, in order, before anything fires: the flow's one confirmation.
+  var box = document.createElement('div');
+  box.className = 'plan-box';
   var head = document.createElement('span');
-  head.className = 'menu-head';
-  head.textContent = '#' + r.ticket + ' ' + r.symbol;
-  menu.appendChild(head);
-  var items = [];
-  if (r.open) {
-    items.push({
-      name: r.beAt ? 'BE @ ' + px(r.beAt) + ' — armed' : 'BE',
-      desc: r.beAt
-        ? 'Once the price touches ' + px(r.beAt) + ', the stop moves to the entry — change or disarm'
-        : 'Move the stop to the entry — now, or once the price touches a level',
-      cls: r.beAt ? 'armed' : '',
-      fn: function () { breakevenFlow(r); }
-    }, {
-      name: 'TP BE',
-      desc: 'The target waits at the entry plus the copies’ costs — out at nothing lost',
-      fn: function () { exitAtEntryFlow(r); }
-    }, {
-      name: 'Partial',
-      desc: 'Close a percent of it; every copy mirrors the same fraction',
-      fn: function () { partialCloseFlow(r); }
-    });
+  head.className = 'plan-head';
+  head.textContent = lines.length > 1 ? 'Do it will, in this order' : 'Do it will';
+  box.appendChild(head);
+  if (!lines.length) {
+    var none = document.createElement('span');
+    none.className = 'muted';
+    none.textContent = 'nothing yet';
+    box.appendChild(none);
   }
-  items.push({
-    name: 'Modify',
-    desc: r.open ? 'Change the stop or the target'
-      : 'Change the entry, the stop, the target or the expiry',
-    fn: function () { enterModify(r); }
+  lines.forEach(function (text, i) {
+    var line = document.createElement('span');
+    line.textContent = (lines.length > 1 ? (i + 1) + ' ' : '') + text;
+    box.appendChild(line);
   });
-  items.forEach(function (item) {
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute('role', 'menuitem');
-    btn.className = 'mi' + (item.cls ? ' ' + item.cls : '');
-    var name = document.createElement('span');
-    name.className = 'mi-name';
-    name.textContent = item.name;
-    btn.appendChild(name);
-    var desc = document.createElement('span');
-    desc.className = 'mi-desc';
-    desc.textContent = item.desc;
-    btn.appendChild(desc);
-    btn.addEventListener('click', function () {
-      closeMenu();
-      item.fn();
+  return box;
+}
+
+function planLines(r, pct, be) {
+  var L = [];
+  if (pct > 0) L.push('close ' + pct + '% at the market');
+  if (be) {
+    if (be.mode === 'now') L.push('stop → entry (' + px(r.entry) + ')');
+    else if (be.mode === 'at') L.push('arm breakeven @ ' + be.price);
+    else if (be.mode === 'disarm') L.push('disarm the breakeven');
+    else if (be.mode === 'tp') L.push('target → entry + the copies’ costs');
+  }
+  return L;
+}
+
+function executePlan(r, pct, be) {
+  // The partial leaves first, at the market, before any level moves: the slice books at
+  // today's price whatever the later step says, and a refused step never holds it up.
+  // Each step answers with its own toast, so a mixed outcome reads step by step.
+  var steps = [];
+  if (pct > 0) steps.push(function () { return api().partial_close(r.ticket, String(pct)); });
+  if (be) {
+    if (be.mode === 'now') steps.push(function () { return api().modify_position(r.ticket, r.entry, r.tp || 0); });
+    else if (be.mode === 'at') steps.push(function () { return api().breakeven_at(r.ticket, be.price); });
+    else if (be.mode === 'disarm') steps.push(function () { return api().breakeven_at(r.ticket, 0); });
+    else if (be.mode === 'tp') steps.push(function () { return api().exit_at_entry(r.ticket); });
+  }
+  (function run(i) {
+    if (i >= steps.length) { poll(); return; }
+    steps[i]().then(function (res) {
+      toast(res.message, res.ok ? 'ok' : 'bad');
+      if (!res.ok) say(res.message, 'bad');
+      run(i + 1);
     });
-    menu.appendChild(btn);
+  })(0);
+}
+
+function modifyFlow(r) {
+  // Screen 1: the three intents, each with its one-line why. Nothing to type yet, so
+  // the buttons are large and say what they mean.
+  var body = document.createElement('div');
+  body.className = 'flow';
+  body.appendChild(flowSub(r));
+  [{
+    name: 'Breakeven',
+    desc: 'protect it — the stop or the target moves to the entry, every copy’s costs included',
+    fn: function () { beScreen(r, null); }
+  }, {
+    name: 'Take partials',
+    desc: 'close a slice now — every copy mirrors the same fraction',
+    fn: function () { partialScreen(r); }
+  }, {
+    name: 'Modify SL / TP',
+    desc: 'move the levels — type them, or drag the lines on the chart',
+    fn: function () { closeModal(); enterModify(r); }
+  }].forEach(function (o) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'opt-btn';
+    var n = document.createElement('span');
+    n.className = 'opt-name';
+    n.textContent = o.name;
+    b.appendChild(n);
+    var d = document.createElement('span');
+    d.className = 'opt-desc';
+    d.textContent = o.desc;
+    b.appendChild(d);
+    b.addEventListener('click', o.fn);
+    body.appendChild(b);
   });
-  menu.hidden = false;
-  var at = anchor.getBoundingClientRect();
-  var w = menu.offsetWidth, h = menu.offsetHeight;
-  menu.style.left = Math.max(8, Math.min(at.right - w, window.innerWidth - w - 8)) + 'px';
-  var y = at.bottom + 6;
-  if (y + h > window.innerHeight - 8) y = Math.max(8, at.top - h - 6);
-  menu.style.top = y + 'px';
+  showModal({ title: '#' + r.ticket + ' ' + r.symbol, body: body });
+}
+
+function beScreen(r, keep) {
+  // Screen 2a: three ways to breakeven. The stop movers offer a partial as the next
+  // step; TP breakeven takes none (the position stays whole by definition) and
+  // finishes here. The engine has the last word on every number.
+  var st = keep || { mode: r.beAt ? 'at' : 'now', price: r.beAt ? px(r.beAt) : '' };
+  var body = document.createElement('div');
+  body.className = 'flow';
+  body.appendChild(flowBack('all actions', function () { modifyFlow(r); }));
+  body.appendChild(flowSub(r));
+  var cards = {};
+  [{
+    mode: 'now', name: 'Now',
+    desc: 'the stop moves to the entry right away'
+  }, {
+    mode: 'at', name: 'When the price touches',
+    desc: 'arms it — the stop moves the moment the feed gets there'
+  }, {
+    mode: 'tp', name: 'TP breakeven',
+    desc: 'the target waits at the entry instead — out at nothing lost if the price comes back; the stop stays put'
+  }].forEach(function (o) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'opt-btn opt-card';
+    var n = document.createElement('span');
+    n.className = 'opt-name';
+    n.textContent = o.name;
+    b.appendChild(n);
+    var d = document.createElement('span');
+    d.className = 'opt-desc';
+    d.textContent = o.desc;
+    b.appendChild(d);
+    b.addEventListener('click', function () { st.mode = o.mode; sync(); });
+    cards[o.mode] = b;
+    body.appendChild(b);
+  });
+  var price = flowField('be-price', 'Breakeven when the price touches', st.price);
+  price.input.addEventListener('input', function () { st.price = price.input.value.trim(); sync(); });
+  body.appendChild(price.el);
+  var priceNote = flowNote('', 'blue');
+  body.appendChild(priceNote);
+  body.appendChild(flowNote('every level includes each copy’s own costs — nothing lost means after commissions', 'blue'));
+  function choice() {
+    if (st.mode === 'now') return { mode: 'now' };
+    if (st.mode === 'tp') return { mode: 'tp' };
+    if (!st.price) return r.beAt ? { mode: 'disarm' } : null;
+    return { mode: 'at', price: st.price };
+  }
+  function sync() {
+    Object.keys(cards).forEach(function (m) {
+      cards[m].setAttribute('aria-pressed', String(m === st.mode));
+    });
+    price.el.hidden = st.mode !== 'at';
+    priceNote.hidden = st.mode !== 'at' || !r.beAt;
+    priceNote.textContent = r.beAt
+      ? 'armed @ ' + px(r.beAt) + ' — a new price re-arms it, an empty one disarms it'
+      : '';
+    var c = choice();
+    var ok = $('modal-confirm');
+    ok.disabled = !c;
+    ok.textContent = !c ? 'Type a price'
+      : c.mode === 'now' ? 'Do it — breakeven now'
+        : c.mode === 'tp' ? 'Do it — target to entry'
+          : c.mode === 'disarm' ? 'Do it — disarm BE'
+            : 'Do it — arm BE @ ' + c.price;
+    // A partial pairs with the stop movers only: not with TP breakeven, and not with a
+    // plain disarm.
+    $('modal-alt').hidden = !c || c.mode === 'tp' || c.mode === 'disarm';
+  }
+  showModal({
+    title: 'Breakeven #' + r.ticket,
+    body: body,
+    confirm: 'Do it',
+    alt: '+ partials…',
+    onConfirm: function () { executePlan(r, 0, choice()); },
+    onAlt: function () {
+      var c = choice();
+      if (c && c.mode !== 'tp' && c.mode !== 'disarm') bePartialScreen(r, st, c);
+    }
+  });
+  sync();
+}
+
+function bePartialScreen(r, st, be) {
+  // Screen 3a: the partial as an add-on to a chosen breakeven. "none" keeps it a pure
+  // breakeven, so backing out of the idea never means starting over.
+  var pct = 50;
+  var body = document.createElement('div');
+  body.className = 'flow';
+  body.appendChild(flowBack('breakeven', function () { beScreen(r, st); }));
+  body.appendChild(flowNote(
+    be.mode === 'now' ? 'breakeven now, so far' : 'breakeven armed @ ' + be.price + ', so far', 'blue'));
+  var chips = chipRow(['none', '25', '50', '75'], '50', function (word) {
+    field.input.value = word === 'none' ? '' : word;
+    pct = word === 'none' ? 0 : parseFloat(word);
+    syncChips(chips, word);
+    sync();
+  });
+  body.appendChild(chips);
+  var field = flowField('bp-pct', 'or any percent', '50', 'none');
+  field.input.addEventListener('input', function () {
+    var v = parseFloat(field.input.value);
+    pct = isFinite(v) ? v : 0;
+    syncChips(chips, field.input.value.trim() === '' ? 'none' : field.input.value.trim());
+    sync();
+  });
+  body.appendChild(field.el);
+  var lotsNote = flowNote('', 'muted');
+  body.appendChild(lotsNote);
+  var plan = document.createElement('div');
+  body.appendChild(plan);
+  function valid() { return pct === 0 || (pct > 0 && pct < 100); }
+  function sync() {
+    lotsNote.textContent = pct > 0 && pct < 100
+      ? '≈ ' + (Math.round(r.lots * pct) / 100) + ' lots close at the market — every copy mirrors the same fraction'
+      : 'every copy mirrors the same fraction';
+    plan.textContent = '';
+    plan.appendChild(planBox(planLines(r, valid() ? pct : 0, be)));
+    var ok = $('modal-confirm');
+    ok.disabled = !valid();
+    ok.textContent = !valid() ? 'A percent under 100'
+      : pct > 0 ? 'Do it — close ' + pct + '% & ' + (be.mode === 'now' ? 'breakeven' : 'arm BE')
+        : 'Do it — ' + (be.mode === 'now' ? 'breakeven now' : 'arm BE @ ' + be.price);
+  }
+  showModal({
+    title: 'Take a partial too?',
+    body: body,
+    confirm: 'Do it',
+    onConfirm: function () { executePlan(r, valid() ? pct : 0, be); }
+  });
+  sync();
+  field.input.focus();
+  field.input.select();
+}
+
+function partialScreen(r) {
+  // Screen 2b: the partial first, then the mirror of 3a — bank the rest to breakeven
+  // too? The same two steps land whichever door was picked first.
+  var pct = 50;
+  var st = { mode: r.beAt ? 'at a price' : 'no', price: r.beAt ? px(r.beAt) : '' };
+  var body = document.createElement('div');
+  body.className = 'flow';
+  body.appendChild(flowBack('all actions', function () { modifyFlow(r); }));
+  body.appendChild(flowSub(r));
+  var chips = chipRow(['25', '50', '75'], '50', function (word) {
+    field.input.value = word;
+    pct = parseFloat(word);
+    syncChips(chips, word);
+    sync();
+  });
+  body.appendChild(chips);
+  var field = flowField('pf-pct', 'or any percent', '50');
+  field.input.addEventListener('input', function () {
+    var v = parseFloat(field.input.value);
+    pct = isFinite(v) ? v : 0;
+    syncChips(chips, field.input.value.trim());
+    sync();
+  });
+  body.appendChild(field.el);
+  var lotsNote = flowNote('', 'muted');
+  body.appendChild(lotsNote);
+  var lab = document.createElement('span');
+  lab.className = 'flow-ask';
+  lab.textContent = 'Bank the rest to breakeven too?';
+  body.appendChild(lab);
+  var seg = chipRow(['no', 'now', 'at a price'], st.mode, function (word) {
+    st.mode = word;
+    syncChips(seg, word);
+    sync();
+  });
+  seg.classList.add('chip-words');
+  body.appendChild(seg);
+  var price = flowField('pf-be', 'Breakeven when the price touches', st.price);
+  price.input.addEventListener('input', function () { st.price = price.input.value.trim(); sync(); });
+  body.appendChild(price.el);
+  var plan = document.createElement('div');
+  body.appendChild(plan);
+  function choice() {
+    if (st.mode === 'now') return { mode: 'now' };
+    if (st.mode === 'at a price') return st.price ? { mode: 'at', price: st.price } : null;
+    return undefined; // "no": leave the breakeven, armed or not, alone
+  }
+  function valid() { return pct > 0 && pct < 100 && choice() !== null; }
+  function sync() {
+    price.el.hidden = st.mode !== 'at a price';
+    lotsNote.textContent = pct > 0 && pct < 100
+      ? '≈ ' + (Math.round(r.lots * pct) / 100) + ' lots close at the market — every copy mirrors the same fraction'
+      : 'every copy mirrors the same fraction';
+    plan.textContent = '';
+    plan.appendChild(planBox(planLines(r, pct > 0 && pct < 100 ? pct : 0, choice())));
+    var ok = $('modal-confirm');
+    ok.disabled = !valid();
+    ok.textContent = !(pct > 0 && pct < 100) ? 'A percent under 100'
+      : choice() === null ? 'Type a price'
+        : choice() === undefined ? 'Do it — close ' + pct + '%'
+          : 'Do it — close ' + pct + '% & ' + (st.mode === 'now' ? 'breakeven' : 'arm BE');
+  }
+  showModal({
+    title: 'Partial #' + r.ticket,
+    body: body,
+    confirm: 'Do it',
+    onConfirm: function () { if (valid()) executePlan(r, pct, choice()); }
+  });
+  sync();
+  field.input.focus();
+  field.input.select();
 }
 
 function jumpToBook(ticket) {
@@ -860,9 +1175,24 @@ function renderBook() {
       : (r.expiresMin === null ? 'GTC' : 'expires ' + r.expiresMin + 'm'), 'muted');
     tr.appendChild(copiesCell(r));
 
-    // Two buttons only, however many actions exist: Close (the urgent one, always one
-    // click away) and a ⋯ menu with the rest, each action carrying its one-line why —
-    // the menu teaches what the old native tooltips did, in the app's own skin.
+    // State reads as tags, never as button text: the buttons keep one size however much
+    // the trade carries. The armed breakeven is the first tag; later ones join the cell.
+    var tags = document.createElement('td');
+    if (r.open && r.beAt) {
+      var tag = document.createElement('span');
+      tag.className = 'tag-chip';
+      tag.textContent = 'BE @ ' + px(r.beAt);
+      tag.dataset.tip = 'Breakeven armed: once the price touches ' + px(r.beAt)
+        + ', the stop moves to the entry and every copy follows.';
+      tags.appendChild(tag);
+    } else {
+      tags.className = 'muted';
+      tags.textContent = '—';
+    }
+    tr.appendChild(tags);
+
+    // Two buttons, always the same two: Close (the urgent one, always one click away)
+    // and Modify, the door to everything gentler — breakeven, partials, moved levels.
     var actions = document.createElement('td');
     actions.className = 'actions-cell';
     var remove = document.createElement('button');
@@ -871,23 +1201,17 @@ function renderBook() {
     remove.textContent = r.open ? 'Close' : 'Cancel';
     remove.addEventListener('click', function () { closeFlow(r); });
     actions.appendChild(remove);
-    var more = document.createElement('button');
-    more.type = 'button';
-    more.className = 'row-btn more' + (r.beAt ? ' armed' : '');
-    more.textContent = r.beAt ? 'BE ⋯' : '⋯';
-    more.setAttribute('aria-label', 'More actions');
-    more.setAttribute('aria-haspopup', 'menu');
-    more.dataset.tip = r.beAt
-      ? 'Breakeven armed: once the price touches ' + px(r.beAt)
-        + ', the stop moves to the entry. The other actions live here too.'
-      : (r.open ? 'The other actions — breakeven, partial close, modify'
-                : 'The other actions — modify');
-    more.addEventListener('click', function (ev) {
-      ev.stopPropagation(); // the document's click-anywhere close must not eat the opening
-      if (menuToggles('actions:' + r.ticket)) return; // second click on ⋯ closes
-      openBookActions(r, more);
+    var mod = document.createElement('button');
+    mod.type = 'button';
+    mod.className = 'row-btn';
+    mod.textContent = 'Modify';
+    mod.dataset.tip = r.open
+      ? 'Breakeven, partials, or move the stop and the target'
+      : 'Change the entry, the stop, the target or the expiry';
+    mod.addEventListener('click', function () {
+      if (r.open) modifyFlow(r); else enterModify(r);
     });
-    actions.appendChild(more);
+    actions.appendChild(mod);
     tr.appendChild(actions);
     body.appendChild(tr);
   });
@@ -1030,108 +1354,6 @@ function noteIdleEvents(events) {
     if (seen[e.key]) return;
     toast(e.text, 'warn', 12000);
   });
-}
-
-function breakevenFlow(r) {
-  // The BE button's dialog: empty means now (the button's old immediate move), a price
-  // arms it — the book moves the stop to the entry when the feed touches the price, and
-  // every copy follows. The engine has the last word on the number.
-  var body = document.createElement('div');
-  var p = document.createElement('p');
-  p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side
-    + ' — the stop moves to the entry (' + px(r.entry) + ').';
-  body.appendChild(p);
-  var field = document.createElement('div');
-  field.className = 'field';
-  var label = document.createElement('label');
-  label.className = 'flabel';
-  label.setAttribute('for', 'be-price');
-  label.textContent = 'Once the price touches';
-  var input = document.createElement('input');
-  input.id = 'be-price';
-  input.autocomplete = 'off';
-  input.inputMode = 'decimal';
-  input.placeholder = 'now';
-  input.value = r.beAt ? px(r.beAt) : '';
-  field.appendChild(label);
-  field.appendChild(input);
-  body.appendChild(field);
-  var note = document.createElement('span');
-  note.className = 'field-note muted';
-  note.textContent = r.beAt
-    ? 'A new price re-arms it, clearing the field disarms it, and "now" moves the stop '
-      + 'right away.'
-    : 'Leave it empty to move the stop now; type a price to arm it for when the market '
-      + 'gets there.';
-  body.appendChild(note);
-  showModal({
-    title: 'Breakeven #' + r.ticket,
-    body: body,
-    confirm: 'Breakeven',
-    onConfirm: function () {
-      var v = input.value.trim();
-      if (!v && r.beAt) act(api().breakeven_at(r.ticket, 0));
-      else if (!v || v.toLowerCase() === 'now') {
-        act(api().modify_position(r.ticket, r.entry, r.tp || 0));
-      } else act(api().breakeven_at(r.ticket, v));
-    }
-  });
-  input.focus();
-  input.select();
-}
-
-function exitAtEntryFlow(r) {
-  // The breakeven idea pointed the other way: a trade whose reason has gone while it
-  // sits in loss should leave the moment the price comes back, not wait on a distant
-  // target. The engine prices the level — the entry plus the dearest copy's costs, the
-  // same allowance a breakeven stop gets — and every copy follows the new target.
-  var body = document.createElement('div');
-  var p = document.createElement('p');
-  p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side
-    + ' — the target moves to the entry (' + px(r.entry) + ') plus the copies’ '
-    + 'costs, the same allowance a breakeven stop gets. If the price comes back, the '
-    + 'trade is out at nothing lost; the stop stays where it is.';
-  body.appendChild(p);
-  showModal({
-    title: 'Target to entry #' + r.ticket,
-    body: body,
-    confirm: 'Move the target',
-    onConfirm: function () { act(api().exit_at_entry(r.ticket)); }
-  });
-}
-
-function partialCloseFlow(r) {
-  // The TUI's x key as a dialog: a percent, 50 to begin with; the slice closes and every
-  // copy mirrors the same fraction. The engine has the last word on the number.
-  var body = document.createElement('div');
-  var p = document.createElement('p');
-  p.textContent = '#' + r.ticket + ' ' + r.symbol + ' ' + r.side + ' ' + r.lots
-    + ' lots. The rest stays open with the same stop and target.';
-  body.appendChild(p);
-  var field = document.createElement('div');
-  field.className = 'field';
-  var label = document.createElement('label');
-  label.className = 'flabel';
-  label.setAttribute('for', 'partial-pct');
-  label.textContent = 'Percent to close';
-  var input = document.createElement('input');
-  input.id = 'partial-pct';
-  input.autocomplete = 'off';
-  input.inputMode = 'decimal';
-  input.value = '50';
-  field.appendChild(label);
-  field.appendChild(input);
-  body.appendChild(field);
-  showModal({
-    title: 'Partial close #' + r.ticket,
-    body: body,
-    confirm: 'Close that part',
-    onConfirm: function () {
-      act(api().partial_close(r.ticket, input.value.trim()));
-    }
-  });
-  input.focus();
-  input.select();
 }
 
 function closeFlow(r) {
@@ -1345,6 +1567,7 @@ var T = {
   rescanning: false
 };
 var modalOnConfirm = null;
+var modalOnAlt = null;
 var modalOnClose = null;
 
 var PAGES = ['trading', 'terminals', 'guards', 'prop', 'bins', 'news', 'history', 'settings', 'help', 'tdetail'];
@@ -2505,8 +2728,14 @@ function showModal(opts) {
   ok.textContent = opts.confirm || '';
   ok.className = opts.danger ? 'danger' : '';
   ok.disabled = false; // a flow may disable it again until something is typed
+  // The optional third button: a flow's way onward ("+ partials…") beside the way out.
+  // Clicking it navigates — it swaps the modal's content — so it never closes anything.
+  var alt = $('modal-alt');
+  alt.hidden = !opts.alt;
+  alt.textContent = opts.alt || '';
   $('modal-cancel').textContent = opts.cancel || 'Cancel';
   modalOnConfirm = opts.onConfirm || null;
+  modalOnAlt = opts.onAlt || null;
   modalOnClose = opts.onClose || null;
   $('modal-back').hidden = false;
   if (opts.confirm) ok.focus();
@@ -2515,6 +2744,7 @@ function showModal(opts) {
 function closeModal() {
   $('modal-back').hidden = true;
   modalOnConfirm = null;
+  modalOnAlt = null;
   // Runs on every way out — the button, Escape, a click on the backdrop — so a flow that
   // must notice the dismissal itself (What's new marking itself read) hears all of them.
   var fin = modalOnClose;
@@ -6941,6 +7171,9 @@ function wire() {
     var fn = modalOnConfirm;
     closeModal();
     if (fn) fn();
+  });
+  $('modal-alt').addEventListener('click', function () {
+    if (modalOnAlt) modalOnAlt(); // a step onward: the modal stays up, the screen swaps
   });
   $('modal-cancel').addEventListener('click', closeModal);
   // Close on a click on the backdrop itself -- but only when the press began there too.
