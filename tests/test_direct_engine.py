@@ -239,6 +239,52 @@ def test_an_armed_breakeven_fires_on_the_feed_and_mirrors_to_the_copy(engine: En
     assert copy.synced_sl == 1.08520
 
 
+def test_a_breakeven_armed_in_r_resolves_to_a_price(engine: Engine) -> None:
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
+    engine.virtual_tick()
+    # Filled at the ask 1.08520, stop 1.08000: R is 0.0052, so 1R sits at 1.09040.
+    assert engine.direct_risks()[1] == pytest.approx(0.0052)
+    assert engine.set_direct_breakeven_r(1, 1.0) is None
+    assert engine.direct_breakevens()[1] == pytest.approx(1.09040)
+    (copy,) = engine._ledger.believed(SLAVE)
+    assert copy.breakeven_at == pytest.approx(1.09040), "fanned out like a typed price"
+
+
+def test_an_armed_partial_fires_on_the_feed_and_mirrors_as_a_reduce(engine: Engine) -> None:
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
+    engine.virtual_tick()
+    assert engine.set_direct_partial_at(1, 1.08700, 50.0) is None
+    assert engine.direct_partials() == {1: (1.08700, 50.0)}
+    engine.virtual_tick()  # still short of the trigger: nothing closes
+    assert engine.direct_positions()[0].volume == 1.0
+    feed(engine, Quote(symbol="EURUSD", bid=1.08700, ask=1.08720), seq=2)
+    engine.virtual_tick()
+    assert engine.direct_positions()[0].volume == 0.5
+    assert engine.direct_partials() == {}
+    assert ActionKind.REDUCE in kinds(engine)
+
+
+def test_a_partial_and_a_breakeven_armed_in_r_on_one_ticket(engine: Engine) -> None:
+    """The pair, armed separately on the same trade: half leaves at 1R and the stop goes
+    to the entry there, each through its own trigger, on the one tick that reaches it."""
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
+    engine.virtual_tick()
+    assert engine.set_direct_partial_r(1, 1.0, 50.0) is None
+    assert engine.set_direct_breakeven_r(1, 1.0) is None
+    assert engine.direct_partials()[1][0] == pytest.approx(1.09040)
+    feed(engine, Quote(symbol="EURUSD", bid=1.09040, ask=1.09060), seq=2)
+    engine.virtual_tick()
+    p = engine.direct_positions()[0]
+    assert p.volume == 0.5 and p.sl == 1.08520  # half gone, the stop at the entry
+    assert ActionKind.REDUCE in kinds(engine) and ActionKind.MODIFY_SLTP in kinds(engine)
+
+
 def _give_the_copy_costs(engine: Engine) -> None:
     """A dry run's fill reports no costs; give the copy what a real deal would carry."""
     engine._ledger._store.update(

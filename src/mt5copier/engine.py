@@ -1577,24 +1577,69 @@ class Engine:
             book = self._virtual
             if book is None:
                 return self._NOT_TRADING
-            if price:
-                problem = self._direct_be_unsound(ticket, price)
-                if problem is not None:
-                    return problem
-            why = book.set_breakeven_at(ticket, price)
-            if why is not None:
-                return why
-            # The one price fans to every copy now -- each works out its own stop from its
-            # own fill when it fires -- and an explicit disarm (or re-arm) reaches them
-            # all. Late fills are caught up by _arm_breakevens. Inverted copies point the
-            # other way and stay with the mirror.
-            for cfg in self._cfg.slaves:
-                if cfg.invert:
-                    continue
-                for copy in self._ledger.believed(cfg.terminal_id):
-                    if copy.master_ticket == ticket and (not price or not copy.breakeven_exempt):
-                        self._ledger.set_breakeven_at(cfg.terminal_id, ticket, price)
-            return None
+            return self._arm_direct_be(book, ticket, price)
+
+    def set_direct_breakeven_r(self, ticket: int, r: float) -> str | None:
+        """Arm a direct position's breakeven at ``r`` multiples of its opening stop
+        distance into profit. The R is priced off the book's own record of the trade --
+        fixed at the open, however the stop has moved since -- and armed as the price it
+        resolves to, down the same path a typed price takes, checks and fan-out included.
+        """
+        with self._lock:
+            book = self._virtual
+            if book is None:
+                return self._NOT_TRADING
+            price = book.r_price(ticket, r)
+            if isinstance(price, str):
+                return price
+            return self._arm_direct_be(book, ticket, price)
+
+    def _arm_direct_be(self, book: VirtualBook, ticket: int, price: float) -> str | None:
+        """Arm (or with 0 disarm) a breakeven price: :meth:`set_direct_breakeven_at`'s
+        body, shared with the R-worded arming. Caller must hold the lock."""
+        if price:
+            problem = self._direct_be_unsound(ticket, price)
+            if problem is not None:
+                return problem
+        why = book.set_breakeven_at(ticket, price)
+        if why is not None:
+            return why
+        # The one price fans to every copy now -- each works out its own stop from its
+        # own fill when it fires -- and an explicit disarm (or re-arm) reaches them
+        # all. Late fills are caught up by _arm_breakevens. Inverted copies point the
+        # other way and stay with the mirror.
+        for cfg in self._cfg.slaves:
+            if cfg.invert:
+                continue
+            for copy in self._ledger.believed(cfg.terminal_id):
+                if copy.master_ticket == ticket and (not price or not copy.breakeven_exempt):
+                    self._ledger.set_breakeven_at(cfg.terminal_id, ticket, price)
+        return None
+
+    def set_direct_partial_at(self, ticket: int, price: float, percent: float) -> str | None:
+        """Arm a partial close on a direct position at a price, or clear it with 0.
+
+        The book fires it when the feed touches the price; the reduced volume then reaches
+        every copy through the ordinary diff as a partial close by fraction, so unlike a
+        breakeven nothing is fanned out per copy up front.
+        """
+        with self._lock:
+            book = self._virtual
+            if book is None:
+                return self._NOT_TRADING
+            return book.set_partial_at(ticket, price, percent)
+
+    def set_direct_partial_r(self, ticket: int, r: float, percent: float) -> str | None:
+        """Arm a partial close at ``r`` multiples of the position's opening stop distance
+        into profit: the R resolves to a price exactly as the breakeven's does."""
+        with self._lock:
+            book = self._virtual
+            if book is None:
+                return self._NOT_TRADING
+            price = book.r_price(ticket, r)
+            if isinstance(price, str):
+                return price
+            return book.set_partial_at(ticket, price, percent)
 
     def _direct_be_unsound(self, ticket: int, price: float) -> str | None:
         """Why an armed breakeven price would not survive some copy's own costs, or None.
@@ -1713,6 +1758,27 @@ class Engine:
         with self._lock:
             book = self._virtual
             return book.breakevens() if book is not None else {}
+
+    def direct_partials(self) -> dict[int, tuple[float, float]]:
+        """Each armed direct partial by ticket -- ``(price, percent)``; empty outside
+        trading mode."""
+        with self._lock:
+            book = self._virtual
+            return book.partials_armed() if book is not None else {}
+
+    def direct_risks(self) -> dict[int, float]:
+        """Each open direct position's R in price terms -- its opening entry-to-stop
+        distance -- where the book can still tell it; for the page's R arithmetic."""
+        with self._lock:
+            book = self._virtual
+            if book is None:
+                return {}
+            out: dict[int, float] = {}
+            for p in book.positions():
+                dist = book.risk_distance(p.ticket)
+                if dist:
+                    out[p.ticket] = dist
+            return out
 
     def direct_tags(self) -> dict[int, tuple[str, ...]]:
         """What each open direct position has been through -- partials, breakeven, moved

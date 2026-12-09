@@ -181,6 +181,8 @@ def _position_row(
     copies: list[dict[str, Any]],
     be_at: float,
     tags: tuple[str, ...] = (),
+    partial_at: tuple[float, float] | None = None,
+    risk0: float = 0.0,
 ) -> dict[str, Any]:
     now = None
     if bid is not None and ask is not None:
@@ -198,6 +200,13 @@ def _position_row(
         "now": now,
         # An armed breakeven: the price that, once touched, moves the stop to the entry.
         "beAt": be_at,
+        # An armed partial: once the price is touched, that percent closes and every copy
+        # mirrors the fraction. 0/0 when nothing is armed.
+        "partialAt": partial_at[0] if partial_at else 0.0,
+        "partialPct": partial_at[1] if partial_at else 0.0,
+        # The trade's R in price terms -- its opening entry-to-stop distance -- for the
+        # page's own xR arithmetic; 0 when the book can no longer tell it.
+        "risk0": risk0,
         # What the trade has been through since it opened -- partial, be, sl, tp, tpbe --
         # from the book's own record, rendered as tag chips beside the armed breakeven.
         "tags": list(tags),
@@ -556,6 +565,8 @@ class DesktopApi:
                     if detail is not None:
                         s["stats"] = detail
         breakevens = engine.direct_breakevens()
+        partials = engine.direct_partials()
+        risks = engine.direct_risks()
         tag_map = engine.direct_tags()
         rows = [
             _position_row(
@@ -565,6 +576,8 @@ class DesktopApi:
                 statuses.get(p.ticket, []),
                 breakevens.get(p.ticket, 0.0),
                 tag_map.get(p.ticket, ()),
+                partials.get(p.ticket),
+                risks.get(p.ticket, 0.0),
             )
             for p in positions
         ]
@@ -771,6 +784,60 @@ class DesktopApi:
         return _ok(
             f"Armed #{ticket}: once the price touches {at:g}, "
             "each copy's stop moves to its own fill plus its own costs."
+        )
+
+    def breakeven_at_r(self, ticket: int, r: Any) -> dict[str, Any]:
+        """Arm a breakeven at a profit of ``r`` R: the multiple is priced off the trade's
+        opening stop distance and armed as the price it resolves to."""
+        try:
+            mult = float(r)
+        except (TypeError, ValueError):
+            return _no("give the R multiple that should trigger the breakeven, such as 1")
+        ticket = int(ticket)
+        why = self._engine.set_direct_breakeven_r(ticket, mult)
+        if why is not None:
+            return _no(why)
+        at = self._engine.direct_breakevens().get(ticket, 0.0)
+        return _ok(
+            f"Armed #{ticket}: once the price touches {at:g} ({mult:g}R), "
+            "each copy's stop moves to its own fill plus its own costs."
+        )
+
+    def partial_at(self, ticket: int, price: Any, percent: Any) -> dict[str, Any]:
+        """Arm a partial close at a price on a direct position -- once the feed touches
+        it, that percent closes and every copy mirrors the fraction -- or clear the arm
+        with a zero price."""
+        try:
+            at = float(price)
+            pct = float(percent or 0.0)
+        except (TypeError, ValueError):
+            return _no("give the trigger price and the percent to close, such as 50")
+        ticket = int(ticket)
+        why = self._engine.set_direct_partial_at(ticket, at, pct)
+        if why is not None:
+            return _no(why)
+        if not at:
+            return _ok(f"Disarmed #{ticket}'s partial.")
+        return _ok(
+            f"Armed #{ticket}: once the price touches {at:g}, {pct:g}% closes "
+            "and every copy mirrors the same fraction."
+        )
+
+    def partial_at_r(self, ticket: int, r: Any, percent: Any) -> dict[str, Any]:
+        """Arm a partial close at a profit of ``r`` R, priced like the breakeven's R."""
+        try:
+            mult = float(r)
+            pct = float(percent or 0.0)
+        except (TypeError, ValueError):
+            return _no("give the R multiple and the percent to close, such as 1 and 50")
+        ticket = int(ticket)
+        why = self._engine.set_direct_partial_r(ticket, mult, pct)
+        if why is not None:
+            return _no(why)
+        at = self._engine.direct_partials().get(ticket, (0.0, 0.0))[0]
+        return _ok(
+            f"Armed #{ticket}: once the price touches {at:g} ({mult:g}R), {pct:g}% closes "
+            "and every copy mirrors the same fraction."
         )
 
     def exit_at_entry(self, ticket: int) -> dict[str, Any]:

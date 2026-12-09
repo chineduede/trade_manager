@@ -374,6 +374,149 @@ def test_armed_breakevens_survive_a_restart(tmp_path: Path) -> None:
     assert reopened.breakevens() == {t: 1.08700}
 
 
+# --- R, and triggers worded in it --------------------------------------------------------------
+
+
+def test_risk_distance_is_fixed_at_the_open(book: VirtualBook) -> None:
+    t = seed_buy(book)  # fill 1.08520, stop 1.08
+    assert book.risk_distance(t) == pytest.approx(0.0052)
+    # Later stop moves never redefine it: a stop at breakeven leaves R where the open put it.
+    assert book.modify_position(t, 1.08520, 0.0) is None
+    assert book.risk_distance(t) == pytest.approx(0.0052)
+
+
+def test_risk_distance_is_recorded_at_a_pendings_fill(book: VirtualBook) -> None:
+    t = seed_buy_limit(book)  # entry 1.08, stop 1.075
+    book.tick({"EURUSD": (1.07980, 1.08000)}, NOW + 60)
+    assert book.risk_distance(t) == pytest.approx(0.005)
+
+
+def test_r_price_prices_profit_in_multiples_of_r(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.r_price(t, 1.0) == pytest.approx(1.08520 + 0.0052)
+    assert book.r_price(t, 2.0) == pytest.approx(1.08520 + 0.0104)
+
+
+def test_r_price_for_a_sell_points_down(book: VirtualBook) -> None:
+    assert book.open_market("EURUSD", PositionType.SELL, 1.0, 1.09, 0.0, quote(), now=NOW) is None
+    t = book.positions()[-1].ticket  # fill 1.08500, stop 1.09
+    assert book.r_price(t, 1.0) == pytest.approx(1.08500 - 0.0050)
+
+
+def test_r_price_refuses_nonsense(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert isinstance(book.r_price(99, 1.0), str)
+    assert isinstance(book.r_price(t, 0.0), str)
+    assert isinstance(book.r_price(t, -1.0), str)
+
+
+# --- armed partials ----------------------------------------------------------------------------
+
+
+def test_partial_arms_only_on_an_open_position(book: VirtualBook) -> None:
+    why = book.set_partial_at(99, 1.08700, 50.0)
+    assert why is not None and "not an open position" in why
+
+
+def test_partial_price_must_be_past_the_entry(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    why = book.set_partial_at(t, 1.08400, 50.0)  # below a buy's entry
+    assert why is not None and "above the entry" in why
+    assert book.set_partial_at(t, -1.0, 50.0) is not None
+    assert not book.partials_armed()
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    assert book.partials_armed() == {t: (1.08700, 50.0)}
+
+
+def test_partial_percent_is_checked_at_arm_time(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 0.0) is not None
+    assert book.set_partial_at(t, 1.08700, 100.0) is not None
+    why = book.set_partial_at(t, 1.08700, 99.9)  # the remainder would be dust
+    assert why is not None and "close the position instead" in why
+    assert not book.partials_armed()
+
+
+def test_partial_clears_with_a_zero_price(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    assert book.set_partial_at(t, 0.0, 0.0) is None
+    assert not book.partials_armed()
+    assert book.set_partial_at(t, 0.0, 0.0) is None  # clearing nothing is fine
+
+
+def test_arming_a_partial_again_replaces_it(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    assert book.set_partial_at(t, 1.08800, 25.0) is None
+    assert book.partials_armed() == {t: (1.08800, 25.0)}
+
+
+def test_armed_partial_fires_when_the_bid_touches_it(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    assert book.tick({"EURUSD": (1.08690, 1.08710)}, NOW + 60) == []
+    events = book.tick({"EURUSD": (1.08700, 1.08720)}, NOW + 120)
+    assert any("armed partial fired" in e for e in events)
+    assert book.positions()[0].volume == 0.5
+    assert not book.partials_armed()  # spent
+    assert "partial" in book.tags()[t]
+
+
+def test_armed_partial_fires_before_the_target_in_the_same_tick(book: VirtualBook) -> None:
+    t = seed_buy(book, tp=1.09000)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    events = book.tick({"EURUSD": (1.09000, 1.09020)}, NOW + 60)
+    assert any("armed partial fired" in e for e in events)
+    assert any("target" in e for e in events)
+    assert not book.positions()
+
+
+def test_armed_partial_too_small_to_fire_is_spent_not_stuck(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 10.0) is None  # 0.1 lots of the 1.0 open now
+    assert book.partial_close(t, 98.0) is None  # 0.02 lots left: 10% of it is dust now
+    events = book.tick({"EURUSD": (1.08700, 1.08720)}, NOW + 60)
+    assert any("could not fire" in e for e in events)
+    assert not book.partials_armed()
+    assert book.positions()[0].volume == 0.02
+
+
+def test_a_closed_position_drops_its_armed_partial(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    assert book.close_position(t) is None
+    assert not book.partials_armed()
+    t2 = seed_buy(book)
+    assert book.set_partial_at(t2, 1.08700, 50.0) is None
+    assert book.tick({"EURUSD": (1.07990, 1.08010)}, NOW)  # the stop at 1.08 is hit
+    assert not book.partials_armed()
+
+
+def test_partial_and_breakeven_arm_together_and_fire_together(book: VirtualBook) -> None:
+    """The two arms are independent records on one ticket: the slice leaves first, then
+    the stop moves, on the same tick that touches both triggers."""
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    assert book.set_breakeven_at(t, 1.08700) is None
+    events = book.tick({"EURUSD": (1.08700, 1.08720)}, NOW + 60)
+    assert any("armed partial fired" in e for e in events)
+    assert any("breakeven at" in e for e in events)
+    p = book.positions()[0]
+    assert p.volume == 0.5 and p.sl == p.price_open
+    assert not book.partials_armed() and not book.breakevens()
+
+
+def test_armed_partials_and_risk_survive_a_restart(tmp_path: Path) -> None:
+    path = tmp_path / "virtual_master.json"
+    book = VirtualBook(path)
+    t = seed_buy(book)
+    assert book.set_partial_at(t, 1.08700, 50.0) is None
+    reopened = VirtualBook(path)
+    assert reopened.partials_armed() == {t: (1.08700, 50.0)}
+    assert reopened.risk_distance(t) == pytest.approx(0.0052)
+
+
 # --- persistence ------------------------------------------------------------------------------
 
 

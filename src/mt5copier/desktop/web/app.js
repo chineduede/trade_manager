@@ -883,27 +883,47 @@ function planBox(lines) {
   return box;
 }
 
-function planLines(r, pct, be) {
+function rTrigger(r, mult) {
+  // Where a profit of mult R sits in price, off the trade's opening stop distance the
+  // book kept; null when the book could no longer tell it. Preview only — the engine
+  // prices the R itself when the arm lands.
+  if (!r.risk0 || !isFinite(mult) || mult <= 0) return null;
+  return r.side === 'buy' ? r.entry + mult * r.risk0 : r.entry - mult * r.risk0;
+}
+
+function planLines(r, part, be) {
   var L = [];
-  if (pct > 0) L.push('close ' + pct + '% at the market');
+  if (part) {
+    if (part.mode === 'now') L.push('close ' + part.pct + '% at the market');
+    else if (part.mode === 'at') L.push('arm: close ' + part.pct + '% when the price touches ' + part.price);
+    else if (part.mode === 'r') L.push('arm: close ' + part.pct + '% at a profit of ' + part.r + 'R');
+    else if (part.mode === 'disarm') L.push('disarm the partial');
+  }
   if (be) {
     if (be.mode === 'now') L.push('stop → entry (' + px(r.entry) + ')');
     else if (be.mode === 'at') L.push('arm breakeven @ ' + be.price);
+    else if (be.mode === 'r') L.push('arm breakeven at a profit of ' + be.r + 'R');
     else if (be.mode === 'disarm') L.push('disarm the breakeven');
     else if (be.mode === 'tp') L.push('target → entry + the copies’ costs');
   }
   return L;
 }
 
-function executePlan(r, pct, be) {
-  // The partial leaves first, at the market, before any level moves: the slice books at
-  // today's price whatever the later step says, and a refused step never holds it up.
+function executePlan(r, part, be) {
+  // The partial leaves (or arms) first, before any level moves: an immediate slice books
+  // at today's price whatever the later step says, and a refused step never holds it up.
   // Each step answers with its own toast, so a mixed outcome reads step by step.
   var steps = [];
-  if (pct > 0) steps.push(function () { return api().partial_close(r.ticket, String(pct)); });
+  if (part) {
+    if (part.mode === 'now') steps.push(function () { return api().partial_close(r.ticket, String(part.pct)); });
+    else if (part.mode === 'at') steps.push(function () { return api().partial_at(r.ticket, part.price, String(part.pct)); });
+    else if (part.mode === 'r') steps.push(function () { return api().partial_at_r(r.ticket, part.r, String(part.pct)); });
+    else if (part.mode === 'disarm') steps.push(function () { return api().partial_at(r.ticket, 0, 0); });
+  }
   if (be) {
     if (be.mode === 'now') steps.push(function () { return api().modify_position(r.ticket, r.entry, r.tp || 0); });
     else if (be.mode === 'at') steps.push(function () { return api().breakeven_at(r.ticket, be.price); });
+    else if (be.mode === 'r') steps.push(function () { return api().breakeven_at_r(r.ticket, be.r); });
     else if (be.mode === 'disarm') steps.push(function () { return api().breakeven_at(r.ticket, 0); });
     else if (be.mode === 'tp') steps.push(function () { return api().exit_at_entry(r.ticket); });
   }
@@ -929,7 +949,7 @@ function modifyFlow(r) {
     fn: function () { beScreen(r, null); }
   }, {
     name: 'Take partials',
-    desc: 'close a slice now — every copy mirrors the same fraction',
+    desc: 'close a slice now, or arm one at a price or a profit in R — every copy mirrors the same fraction',
     fn: function () { partialScreen(r); }
   }, {
     name: 'Modify SL / TP',
@@ -957,7 +977,7 @@ function beScreen(r, keep) {
   // Screen 2a: three ways to breakeven. The stop movers offer a partial as the next
   // step; TP breakeven takes none (the position stays whole by definition) and
   // finishes here. The engine has the last word on every number.
-  var st = keep || { mode: r.beAt ? 'at' : 'now', price: r.beAt ? px(r.beAt) : '' };
+  var st = keep || { mode: r.beAt ? 'at' : 'now', price: r.beAt ? px(r.beAt) : '', r: '' };
   // TP breakeven is for a trade in loss: the target waits at the entry for the price to
   // come back. In profit the price is already past the entry, so that target could never
   // rest — the card greys out rather than disappears, so the option stays learnable. The
@@ -978,6 +998,11 @@ function beScreen(r, keep) {
     mode: 'at', name: 'When the price touches',
     desc: 'arms it — the stop moves the moment the feed gets there'
   }, {
+    mode: 'r', name: 'At a profit of xR',
+    desc: r.risk0
+      ? 'arms it — the R is priced off the trade’s opening stop distance'
+      : 'unavailable — this trade’s opening stop distance is not on record; use a price'
+  }, {
     mode: 'tp', name: 'TP breakeven',
     desc: inProfit
       ? 'in profit — the price is already past the entry, so a target there could not rest; the stop movers protect it instead'
@@ -987,6 +1012,7 @@ function beScreen(r, keep) {
     b.type = 'button';
     b.className = 'opt-btn opt-card';
     if (o.mode === 'tp' && inProfit) b.disabled = true;
+    if (o.mode === 'r' && !r.risk0) b.disabled = true;
     var n = document.createElement('span');
     n.className = 'opt-name';
     n.textContent = o.name;
@@ -1004,10 +1030,30 @@ function beScreen(r, keep) {
   body.appendChild(price.el);
   var priceNote = flowNote('', 'blue');
   body.appendChild(priceNote);
+  var rChips = chipRow(['0.5', '1', '1.5', '2'], st.r, function (word) {
+    rf.input.value = word;
+    st.r = word;
+    syncChips(rChips, word);
+    sync();
+  });
+  body.appendChild(rChips);
+  var rf = flowField('be-r', 'or any profit in R', st.r, '1');
+  rf.input.addEventListener('input', function () {
+    st.r = rf.input.value.trim();
+    syncChips(rChips, st.r);
+    sync();
+  });
+  body.appendChild(rf.el);
+  var rNote = flowNote('', 'blue');
+  body.appendChild(rNote);
   body.appendChild(flowNote('every level includes each copy’s own costs — nothing lost means after commissions', 'blue'));
   function choice() {
     if (st.mode === 'now') return { mode: 'now' };
     if (st.mode === 'tp') return { mode: 'tp' };
+    if (st.mode === 'r') {
+      var v = parseFloat(st.r);
+      return isFinite(v) && v > 0 ? { mode: 'r', r: v } : null;
+    }
     if (!st.price) return r.beAt ? { mode: 'disarm' } : null;
     return { mode: 'at', price: st.price };
   }
@@ -1020,14 +1066,20 @@ function beScreen(r, keep) {
     priceNote.textContent = r.beAt
       ? 'armed @ ' + px(r.beAt) + ' — a new price re-arms it, an empty one disarms it'
       : '';
+    rChips.hidden = st.mode !== 'r';
+    rf.el.hidden = st.mode !== 'r';
+    var at = rTrigger(r, parseFloat(st.r));
+    rNote.hidden = st.mode !== 'r' || at === null;
+    rNote.textContent = at === null ? '' : '≈ ' + px(at) + ' — armed as that price, off the opening stop distance';
     var c = choice();
     var ok = $('modal-confirm');
     ok.disabled = !c;
-    ok.textContent = !c ? 'Type a price'
+    ok.textContent = !c ? (st.mode === 'r' ? 'Type an R multiple' : 'Type a price')
       : c.mode === 'now' ? 'Do it — breakeven now'
         : c.mode === 'tp' ? 'Do it — target to entry'
           : c.mode === 'disarm' ? 'Do it — disarm BE'
-            : 'Do it — arm BE @ ' + c.price;
+            : c.mode === 'r' ? 'Do it — arm BE @ ' + c.r + 'R'
+              : 'Do it — arm BE @ ' + c.price;
     // A partial pairs with the stop movers only: not with TP breakeven, and not with a
     // plain disarm.
     $('modal-alt').hidden = !c || c.mode === 'tp' || c.mode === 'disarm';
@@ -1037,7 +1089,7 @@ function beScreen(r, keep) {
     body: body,
     confirm: 'Do it',
     alt: '+ partials…',
-    onConfirm: function () { executePlan(r, 0, choice()); },
+    onConfirm: function () { executePlan(r, null, choice()); },
     onAlt: function () {
       var c = choice();
       if (c && c.mode !== 'tp' && c.mode !== 'disarm') bePartialScreen(r, st, c);
@@ -1048,13 +1100,16 @@ function beScreen(r, keep) {
 
 function bePartialScreen(r, st, be) {
   // Screen 3a: the partial as an add-on to a chosen breakeven. "none" keeps it a pure
-  // breakeven, so backing out of the idea never means starting over.
+  // breakeven, so backing out of the idea never means starting over. The partial carries
+  // its own trigger — now, a price, or a profit in R — independent of the breakeven's.
   var pct = 50;
+  var when = { mode: 'now', price: '', r: '' };
+  var beWord = be.mode === 'now' ? 'breakeven now'
+    : be.mode === 'r' ? 'breakeven armed @ ' + be.r + 'R' : 'breakeven armed @ ' + be.price;
   var body = document.createElement('div');
   body.className = 'flow';
   body.appendChild(flowBack('breakeven', function () { beScreen(r, st); }));
-  body.appendChild(flowNote(
-    be.mode === 'now' ? 'breakeven now, so far' : 'breakeven armed @ ' + be.price + ', so far', 'blue'));
+  body.appendChild(flowNote(beWord + ', so far', 'blue'));
   var chips = chipRow(['none', '25', '50', '75'], '50', function (word) {
     field.input.value = word === 'none' ? '' : word;
     pct = word === 'none' ? 0 : parseFloat(word);
@@ -1070,28 +1125,65 @@ function bePartialScreen(r, st, be) {
     sync();
   });
   body.appendChild(field.el);
+  var ask = document.createElement('span');
+  ask.className = 'flow-ask';
+  ask.textContent = 'When?';
+  body.appendChild(ask);
+  var seg = chipRow(r.risk0 ? ['now', 'at a price', 'at xR'] : ['now', 'at a price'], when.mode,
+    function (word) {
+      when.mode = word;
+      syncChips(seg, word);
+      sync();
+    });
+  seg.classList.add('chip-words');
+  body.appendChild(seg);
+  var wPrice = flowField('bp-at', 'Close the slice when the price touches', when.price);
+  wPrice.input.addEventListener('input', function () { when.price = wPrice.input.value.trim(); sync(); });
+  body.appendChild(wPrice.el);
+  var wR = flowField('bp-r', 'Close the slice at a profit of (R)', when.r, '1');
+  wR.input.addEventListener('input', function () { when.r = wR.input.value.trim(); sync(); });
+  body.appendChild(wR.el);
   var lotsNote = flowNote('', 'muted');
   body.appendChild(lotsNote);
   var plan = document.createElement('div');
   body.appendChild(plan);
-  function valid() { return pct === 0 || (pct > 0 && pct < 100); }
+  function partChoice() {
+    // null: no partial (pure breakeven). false: a partial is meant but its trigger is
+    // not typed yet. Otherwise the partial spec executePlan fires.
+    if (!(pct > 0)) return null;
+    if (when.mode === 'at a price') return when.price ? { mode: 'at', pct: pct, price: when.price } : false;
+    if (when.mode === 'at xR') {
+      var v = parseFloat(when.r);
+      return isFinite(v) && v > 0 ? { mode: 'r', pct: pct, r: v } : false;
+    }
+    return { mode: 'now', pct: pct };
+  }
+  function pctOk() { return pct === 0 || (pct > 0 && pct < 100); }
+  function valid() { return pctOk() && partChoice() !== false; }
   function sync() {
+    ask.hidden = seg.hidden = !(pct > 0);
+    wPrice.el.hidden = !(pct > 0) || when.mode !== 'at a price';
+    wR.el.hidden = !(pct > 0) || when.mode !== 'at xR';
     lotsNote.textContent = pct > 0 && pct < 100
-      ? '≈ ' + (Math.round(r.lots * pct) / 100) + ' lots close at the market — every copy mirrors the same fraction'
+      ? when.mode === 'now'
+        ? '≈ ' + (Math.round(r.lots * pct) / 100) + ' lots close at the market — every copy mirrors the same fraction'
+        : 'the slice closes when the trigger is touched — every copy mirrors the same fraction'
       : 'every copy mirrors the same fraction';
     plan.textContent = '';
-    plan.appendChild(planBox(planLines(r, valid() ? pct : 0, be)));
+    plan.appendChild(planBox(planLines(r, valid() ? partChoice() : null, be)));
     var ok = $('modal-confirm');
     ok.disabled = !valid();
-    ok.textContent = !valid() ? 'A percent under 100'
-      : pct > 0 ? 'Do it — close ' + pct + '% & ' + (be.mode === 'now' ? 'breakeven' : 'arm BE')
-        : 'Do it — ' + (be.mode === 'now' ? 'breakeven now' : 'arm BE @ ' + be.price);
+    ok.textContent = !pctOk() ? 'A percent under 100'
+      : partChoice() === false ? (when.mode === 'at xR' ? 'Type an R multiple' : 'Type a price')
+        : pct > 0 ? 'Do it — ' + (when.mode === 'now' ? 'close ' : 'arm ') + pct + '% & '
+          + (be.mode === 'now' ? 'breakeven' : 'arm BE')
+          : 'Do it — ' + beWord.replace('breakeven armed', 'arm BE');
   }
   showModal({
     title: 'Take a partial too?',
     body: body,
     confirm: 'Do it',
-    onConfirm: function () { executePlan(r, valid() ? pct : 0, be); }
+    onConfirm: function () { if (valid()) executePlan(r, partChoice(), be); }
   });
   sync();
   field.input.focus();
@@ -1100,13 +1192,37 @@ function bePartialScreen(r, st, be) {
 
 function partialScreen(r) {
   // Screen 2b: the partial first, then the mirror of 3a — bank the rest to breakeven
-  // too? The same two steps land whichever door was picked first.
+  // too? The same two steps land whichever door was picked first. The slice can leave
+  // now, or arm itself at a price or a profit in R, and an armed one can be disarmed.
   var pct = 50;
-  var st = { mode: r.beAt ? 'at a price' : 'no', price: r.beAt ? px(r.beAt) : '' };
+  var when = { mode: 'now', price: '', r: '' };
+  var st = { mode: r.beAt ? 'at a price' : 'no', price: r.beAt ? px(r.beAt) : '', r: '' };
   var body = document.createElement('div');
   body.className = 'flow';
   body.appendChild(flowBack('all actions', function () { modifyFlow(r); }));
   body.appendChild(flowSub(r));
+  if (r.partialAt) {
+    body.appendChild(flowNote(
+      'armed: close ' + r.partialPct + '% @ ' + px(r.partialAt)
+      + ' — arming again replaces it, disarm clears it', 'blue'));
+  }
+  var whenWords = r.risk0 ? ['now', 'at a price', 'at xR'] : ['now', 'at a price'];
+  if (r.partialAt) whenWords.push('disarm');
+  var seg = chipRow(whenWords, when.mode, function (word) {
+    when.mode = word;
+    syncChips(seg, word);
+    sync();
+  });
+  seg.classList.add('chip-words');
+  body.appendChild(seg);
+  var wPrice = flowField('pf-at', 'Close the slice when the price touches', when.price);
+  wPrice.input.addEventListener('input', function () { when.price = wPrice.input.value.trim(); sync(); });
+  body.appendChild(wPrice.el);
+  var wR = flowField('pf-r', 'Close the slice at a profit of (R)', when.r, '1');
+  wR.input.addEventListener('input', function () { when.r = wR.input.value.trim(); sync(); });
+  body.appendChild(wR.el);
+  var rNote = flowNote('', 'blue');
+  body.appendChild(rNote);
   var chips = chipRow(['25', '50', '75'], '50', function (word) {
     field.input.value = word;
     pct = parseFloat(word);
@@ -1128,43 +1244,85 @@ function partialScreen(r) {
   lab.className = 'flow-ask';
   lab.textContent = 'Bank the rest to breakeven too?';
   body.appendChild(lab);
-  var seg = chipRow(['no', 'now', 'at a price'], st.mode, function (word) {
+  var beWords = r.risk0 ? ['no', 'now', 'at a price', 'at xR'] : ['no', 'now', 'at a price'];
+  var beSeg = chipRow(beWords, st.mode, function (word) {
     st.mode = word;
-    syncChips(seg, word);
+    syncChips(beSeg, word);
     sync();
   });
-  seg.classList.add('chip-words');
-  body.appendChild(seg);
+  beSeg.classList.add('chip-words');
+  body.appendChild(beSeg);
   var price = flowField('pf-be', 'Breakeven when the price touches', st.price);
   price.input.addEventListener('input', function () { st.price = price.input.value.trim(); sync(); });
   body.appendChild(price.el);
+  var beR = flowField('pf-ber', 'Breakeven at a profit of (R)', st.r, '1');
+  beR.input.addEventListener('input', function () { st.r = beR.input.value.trim(); sync(); });
+  body.appendChild(beR.el);
   var plan = document.createElement('div');
   body.appendChild(plan);
+  function partChoice() {
+    // false: a trigger is meant but not typed yet; otherwise the spec executePlan fires.
+    if (when.mode === 'disarm') return { mode: 'disarm' };
+    if (!(pct > 0 && pct < 100)) return false;
+    if (when.mode === 'at a price') return when.price ? { mode: 'at', pct: pct, price: when.price } : false;
+    if (when.mode === 'at xR') {
+      var v = parseFloat(when.r);
+      return isFinite(v) && v > 0 ? { mode: 'r', pct: pct, r: v } : false;
+    }
+    return { mode: 'now', pct: pct };
+  }
   function choice() {
     if (st.mode === 'now') return { mode: 'now' };
     if (st.mode === 'at a price') return st.price ? { mode: 'at', price: st.price } : null;
+    if (st.mode === 'at xR') {
+      var v = parseFloat(st.r);
+      return isFinite(v) && v > 0 ? { mode: 'r', r: v } : null;
+    }
     return undefined; // "no": leave the breakeven, armed or not, alone
   }
-  function valid() { return pct > 0 && pct < 100 && choice() !== null; }
+  function valid() { return partChoice() !== false && choice() !== null; }
   function sync() {
-    price.el.hidden = st.mode !== 'at a price';
+    var disarm = when.mode === 'disarm';
+    wPrice.el.hidden = disarm || when.mode !== 'at a price';
+    wR.el.hidden = disarm || when.mode !== 'at xR';
+    var at = rTrigger(r, parseFloat(when.r));
+    rNote.hidden = disarm || when.mode !== 'at xR' || at === null;
+    rNote.textContent = at === null ? '' : '≈ ' + px(at) + ' — armed as that price, off the opening stop distance';
+    chips.hidden = field.el.hidden = disarm;
+    lab.hidden = beSeg.hidden = disarm;
+    price.el.hidden = disarm || st.mode !== 'at a price';
+    beR.el.hidden = disarm || st.mode !== 'at xR';
+    lotsNote.hidden = disarm;
     lotsNote.textContent = pct > 0 && pct < 100
-      ? '≈ ' + (Math.round(r.lots * pct) / 100) + ' lots close at the market — every copy mirrors the same fraction'
+      ? when.mode === 'now'
+        ? '≈ ' + (Math.round(r.lots * pct) / 100) + ' lots close at the market — every copy mirrors the same fraction'
+        : 'the slice closes when the trigger is touched — every copy mirrors the same fraction'
       : 'every copy mirrors the same fraction';
     plan.textContent = '';
-    plan.appendChild(planBox(planLines(r, pct > 0 && pct < 100 ? pct : 0, choice())));
+    plan.appendChild(planBox(planLines(r, partChoice() === false ? null : partChoice(),
+      disarm ? undefined : choice())));
     var ok = $('modal-confirm');
     ok.disabled = !valid();
-    ok.textContent = !(pct > 0 && pct < 100) ? 'A percent under 100'
-      : choice() === null ? 'Type a price'
-        : choice() === undefined ? 'Do it — close ' + pct + '%'
-          : 'Do it — close ' + pct + '% & ' + (st.mode === 'now' ? 'breakeven' : 'arm BE');
+    if (disarm) {
+      ok.disabled = false;
+      ok.textContent = 'Do it — disarm the partial';
+    } else {
+      var doWord = when.mode === 'now' ? 'close ' : 'arm ';
+      ok.textContent = !(pct > 0 && pct < 100) ? 'A percent under 100'
+        : partChoice() === false ? (when.mode === 'at xR' ? 'Type an R multiple' : 'Type a price')
+          : choice() === null ? (st.mode === 'at xR' ? 'Type an R multiple' : 'Type a price')
+            : choice() === undefined ? 'Do it — ' + doWord + pct + '%'
+              : 'Do it — ' + doWord + pct + '% & ' + (st.mode === 'now' ? 'breakeven' : 'arm BE');
+    }
   }
   showModal({
     title: 'Partial #' + r.ticket,
     body: body,
     confirm: 'Do it',
-    onConfirm: function () { if (valid()) executePlan(r, pct, choice()); }
+    onConfirm: function () {
+      if (when.mode === 'disarm') executePlan(r, { mode: 'disarm' }, undefined);
+      else if (valid()) executePlan(r, partChoice(), choice());
+    }
   });
   sync();
   field.input.focus();
@@ -1257,6 +1415,14 @@ function renderBook() {
       tag.dataset.tip = 'Breakeven armed: once the price touches ' + px(r.beAt)
         + ', the stop moves to the entry and every copy follows.';
       tags.appendChild(tag);
+    }
+    if (r.open && r.partialAt) {
+      var ptag = document.createElement('span');
+      ptag.className = 'tag-chip';
+      ptag.textContent = r.partialPct + '% @ ' + px(r.partialAt);
+      ptag.dataset.tip = 'Partial armed: once the price touches ' + px(r.partialAt) + ', '
+        + r.partialPct + '% closes and every copy mirrors the same fraction.';
+      tags.appendChild(ptag);
     }
     var TAG_CHIPS = {
       partial: { label: 'partial', tip: 'A slice was closed early; every copy mirrored the same fraction.' },

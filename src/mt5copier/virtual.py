@@ -69,6 +69,8 @@ class VirtualBook:
         self._positions: dict[int, Position] = {}
         self._orders: dict[int, PendingOrder] = {}
         self._be_at: dict[int, float] = {}
+        self._partial_at: dict[int, tuple[float, float]] = {}
+        self._risk0: dict[int, float] = {}
         self._tags: dict[int, set[str]] = {}
         self._next_ticket = 1
         self._load()
@@ -91,6 +93,46 @@ class VirtualBook:
         """Each armed breakeven by ticket: the price that, once the feed touches it, moves
         that position's stop to its entry."""
         return dict(self._be_at)
+
+    def partials_armed(self) -> dict[int, tuple[float, float]]:
+        """Each armed partial by ticket: ``(price, percent)`` -- once the feed touches the
+        price, that percent of the position closes, every copy mirroring the fraction."""
+        return dict(self._partial_at)
+
+    def risk_distance(self, ticket: int) -> float | None:
+        """The position's R in price terms: its entry-to-stop distance when it opened.
+
+        Recorded at the open (or the pending's fill). An older position from before that
+        was kept falls back to its current stop while that stop still loses; one whose
+        stop already sits at or past the entry leaves no honest R to read, and the
+        answer is None.
+        """
+        p = self._positions.get(ticket)
+        if p is None:
+            return None
+        kept = self._risk0.get(ticket)
+        if kept is not None and kept > 0:
+            return kept
+        if p.sl and not _past_entry(p.type, p.price_open, p.sl):
+            return abs(p.price_open - p.sl)
+        return None
+
+    def r_price(self, ticket: int, r: float) -> float | str:
+        """The price ``r`` multiples of the position's R into profit: what an R-worded
+        trigger resolves to. A float is the answer; a str is why there is none."""
+        p = self._positions.get(ticket)
+        if p is None:
+            return f"#{ticket} is not an open position in this book"
+        if r <= 0:
+            return "the R multiple has to be above zero"
+        dist = self.risk_distance(ticket)
+        if dist is None:
+            return (
+                f"#{ticket}'s opening stop distance is not on record and its stop has "
+                "already moved past the entry, so R cannot be priced; use a price instead"
+            )
+        sign = 1.0 if p.type is PositionType.BUY else -1.0
+        return p.price_open + sign * r * dist
 
     def tags(self) -> dict[int, tuple[str, ...]]:
         """What has been done to each open position since it opened, as sorted tags.
@@ -152,6 +194,8 @@ class VirtualBook:
             tp=tp,
             time=int(now),
         )
+        # The trade's R, fixed at the open: later stop moves never redefine it.
+        self._risk0[ticket] = abs(fill - sl)
         self._save()
         log.info(
             "direct: opened #%s %s %s %g lots at %g (sl %g, tp %s)",
@@ -273,6 +317,43 @@ class VirtualBook:
         )
         return None
 
+    def set_partial_at(self, ticket: int, price: float, percent: float) -> str | None:
+        """Arm a partial close on a position, or clear it with a zero price.
+
+        Once the feed touches the price, :meth:`tick` closes that percent of the position
+        -- exactly the immediate partial, deferred -- and the arm is spent. The price has
+        to sit on the profitable side of the entry, like a breakeven trigger: an armed
+        partial banks profit, and a losing price is the stop's job. One armed partial per
+        ticket; arming again replaces it.
+        """
+        p = self._positions.get(ticket)
+        if p is None:
+            return f"#{ticket} is not an open position in this book"
+        if not price:
+            if self._partial_at.pop(ticket, None) is not None:
+                self._save()
+                log.info("direct: #%s %s partial disarmed", ticket, p.symbol)
+            return None
+        if price < 0:
+            return "the price has to be above zero"
+        if not 0 < percent < 100:
+            return "the percent to close must be between 0 and 100 (use close for all of it)"
+        beyond = price > p.price_open if p.type is PositionType.BUY else price < p.price_open
+        if not beyond:
+            side = "above" if p.type is PositionType.BUY else "below"
+            return (
+                f"for a {p.type.name.lower()} it has to be {side} the entry "
+                f"({p.price_open:g}): an armed partial banks profit, and a losing price "
+                "is the stop's job"
+            )
+        problem = _check_slice(p.volume, percent)
+        if problem is not None:
+            return problem
+        self._partial_at[ticket] = (price, percent)
+        self._save()
+        log.info("direct: #%s %s partial armed: %g%% at %g", ticket, p.symbol, percent, price)
+        return None
+
     def set_breakeven_at(self, ticket: int, price: float) -> str | None:
         """Arm a breakeven price on a position, or clear it with 0.
 
@@ -340,6 +421,8 @@ class VirtualBook:
         if p is None:
             return f"#{ticket} is not an open position in this book"
         self._be_at.pop(ticket, None)
+        self._partial_at.pop(ticket, None)
+        self._risk0.pop(ticket, None)
         self._tags.pop(ticket, None)
         self._save()
         log.info("direct: closed #%s %s", ticket, p.symbol)
@@ -352,15 +435,10 @@ class VirtualBook:
             return f"#{ticket} is not an open position in this book"
         if not 0 < percent < 100:
             return "the percent to close must be between 0 and 100 (use close for all of it)"
-        slice_lots = _round_lots(p.volume * percent / 100.0)
-        left = _round_lots(p.volume - slice_lots)
-        if slice_lots < MIN_LOT:
-            return f"{percent:g}% of {p.volume:g} lots is under {MIN_LOT:g}, too small a slice"
-        if left < MIN_LOT:
-            return (
-                f"closing {percent:g}% would leave {left:g} lots, under {MIN_LOT:g}; "
-                "close the position instead"
-            )
+        problem = _check_slice(p.volume, percent)
+        if problem is not None:
+            return problem
+        left = _round_lots(p.volume - _round_lots(p.volume * percent / 100.0))
         self._tag(ticket, "partial")
         self._positions[ticket] = replace(p, volume=left)
         self._save()
@@ -415,10 +493,41 @@ class VirtualBook:
                     tp=o.tp,
                     time=int(now),
                 )
+                # The trade's R, fixed at the fill, off the order's own levels.
+                self._risk0[ticket] = abs(o.price_open - o.sl)
                 events.append(
                     f"order #{ticket} {o.symbol} "
                     f"{o.type.name.lower().replace('_', ' ')} filled at {o.price_open:g}"
                 )
+
+        # Armed partials fire first of all: the flow's doctrine for the immediate pair --
+        # the slice leaves before any level moves -- holds for the armed pair too, and
+        # firing before the protective levels are read books the slice on a tick that
+        # reaches the trigger and the target together. An arm is spent the moment its
+        # price is touched, fired or not fireable.
+        for ticket in sorted(self._partial_at):
+            p = self._positions.get(ticket)
+            if p is None:
+                del self._partial_at[ticket]
+                continue
+            at, percent = self._partial_at[ticket]
+            quote = quotes.get(p.symbol)
+            if quote is None or not _be_fires(p.type, at, quote):
+                continue
+            del self._partial_at[ticket]
+            problem = _check_slice(p.volume, percent)
+            if problem is not None:
+                events.append(
+                    f"#{ticket} {p.symbol} armed partial at {at:g} could not fire: {problem}"
+                )
+                continue
+            left = _round_lots(p.volume - _round_lots(p.volume * percent / 100.0))
+            self._tag(ticket, "partial")
+            self._positions[ticket] = replace(p, volume=left)
+            events.append(
+                f"#{ticket} {p.symbol} armed partial fired at {at:g}: {percent:g}% closed, "
+                f"{left:g} lots left; every copy mirrors the same fraction"
+            )
 
         # Armed breakevens fire before the protective levels are read, so a tick that
         # touches the trigger and the target together closes with the stop already moved --
@@ -459,6 +568,8 @@ class VirtualBook:
             if hit is not None:
                 del self._positions[ticket]
                 self._be_at.pop(ticket, None)
+                self._partial_at.pop(ticket, None)
+                self._risk0.pop(ticket, None)
                 self._tags.pop(ticket, None)
                 events.append(f"#{ticket} {p.symbol} closed: {hit}")
 
@@ -487,6 +598,16 @@ class VirtualBook:
                 for t, v in raw.get("breakeven_at", {}).items()
                 if int(t) in positions and float(v) > 0
             }
+            partial_at = {
+                int(t): (float(v[0]), float(v[1]))
+                for t, v in raw.get("partial_at", {}).items()
+                if int(t) in positions and float(v[0]) > 0 and 0 < float(v[1]) < 100
+            }
+            risk0 = {
+                int(t): float(v)
+                for t, v in raw.get("risk0", {}).items()
+                if int(t) in positions and float(v) > 0
+            }
             tags = {
                 int(t): {str(w) for w in words}
                 for t, words in raw.get("tags", {}).items()
@@ -502,6 +623,8 @@ class VirtualBook:
         self._positions = positions
         self._orders = orders
         self._be_at = be_at
+        self._partial_at = partial_at
+        self._risk0 = risk0
         self._tags = tags
         highest = max([0, *positions, *orders])
         self._next_ticket = max(next_ticket, highest + 1)
@@ -512,6 +635,8 @@ class VirtualBook:
             "positions": [asdict(p) for p in self.positions()],
             "orders": [asdict(o) for o in self.orders()],
             "breakeven_at": {str(t): self._be_at[t] for t in sorted(self._be_at)},
+            "partial_at": {str(t): list(self._partial_at[t]) for t in sorted(self._partial_at)},
+            "risk0": {str(t): self._risk0[t] for t in sorted(self._risk0)},
             "tags": {str(t): sorted(self._tags[t]) for t in sorted(self._tags) if self._tags[t]},
         }
         write_json(self._path, payload)
@@ -523,6 +648,21 @@ class VirtualBook:
 def _check_symbol(symbol: str) -> str | None:
     if not symbol:
         return "the symbol must be set"
+    return None
+
+
+def _check_slice(volume: float, percent: float) -> str | None:
+    """Why a partial of ``percent`` cannot leave ``volume`` in two honest pieces, or None:
+    the slice and the remainder must each clear the book's minimum lot."""
+    slice_lots = _round_lots(volume * percent / 100.0)
+    left = _round_lots(volume - slice_lots)
+    if slice_lots < MIN_LOT:
+        return f"{percent:g}% of {volume:g} lots is under {MIN_LOT:g}, too small a slice"
+    if left < MIN_LOT:
+        return (
+            f"closing {percent:g}% would leave {left:g} lots, under {MIN_LOT:g}; "
+            "close the position instead"
+        )
     return None
 
 

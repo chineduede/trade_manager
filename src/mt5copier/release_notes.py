@@ -18,6 +18,36 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.6",
+        "2026-12-09",
+        (
+            "Breakeven can now be armed at a profit of xR, per trade. A trade's R"
+            " is its entry-to-stop distance at the open — fixed there, surviving"
+            " restarts, never redefined by later stop moves — and the multiple"
+            " resolves to a price the dialog shows before you arm it. From there"
+            " it is exactly a price-armed breakeven: the same per-account cost"
+            " checks up front, the same firing on the feed, every copy moving to"
+            " its own fill plus its own costs. A trade from before this release"
+            " whose stop already crossed its entry has no honest R left to read;"
+            " the card says so and offers a price instead.",
+            "Partials can be armed too. Take partials now asks when: now, as"
+            " before — or at a price, or at a profit of xR. An armed partial"
+            " waits on the trade as a tag (“50% @ level”), fires once when the"
+            " feed touches its trigger — the slice leaves first, then any"
+            " breakeven on the same tick — and every copy mirrors the same"
+            " fraction, as always. One armed partial per trade: arming again"
+            " replaces it, disarm clears it, and a slice the position has grown"
+            " too small for by firing time says so and stands down instead of"
+            " closing dust.",
+            "The two stand alone and work together. Breakeven alone, a partial"
+            " alone, or both armed on one trade, each with its own trigger —"
+            " “at 1R, take half off and go to breakeven” is one Do it, from"
+            " either door of the Modify flow.",
+            "Trade history cards print lot sizes as the broker filled them —"
+            " 5.94, never 5.9399999999999995.",
+        ),
+    ),
+    (
         "0.2.5",
         "2026-12-08",
         (
