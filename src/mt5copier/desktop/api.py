@@ -3446,7 +3446,9 @@ class DesktopApi:
             "ticket": trade.master_ticket,
             "symbol": trade.symbol,
             "label": trade.label,
-            "lots": entry.lots if entry is not None else None,
+            # Rounded to shed float noise the broker's fill arithmetic leaves in the store
+            # (5.9399999999999995 for 5.94): the card prints this value verbatim.
+            "lots": round(entry.lots, 8) if entry is not None and entry.lots is not None else None,
             "status": trade.status,
             "problems": trade.problems,
             "steps": [self._step_row(s, now) for s in trade.steps],
