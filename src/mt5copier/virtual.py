@@ -389,6 +389,33 @@ class VirtualBook:
         log.info("direct: #%s %s breakeven armed at %g", ticket, p.symbol, price)
         return None
 
+    def breakeven_now(self, ticket: int) -> str | None:
+        """Move the position's stop to its entry right now: an armed breakeven's firing,
+        without the wait. The virtual fill pays no commission, so the entry *is* this
+        book's breakeven; the engine floors each copy at its own cost-covered level. A
+        stop already at or past the entry stays where it is -- the copies may still be
+        owed their floors, so that is not an error here. Any armed trigger is spent.
+        """
+        p = self._positions.get(ticket)
+        if p is None:
+            return f"#{ticket} is not an open position in this book"
+        disarmed = self._be_at.pop(ticket, None) is not None
+        if _past_entry(p.type, p.price_open, p.sl):
+            if disarmed:
+                self._save()
+            return None
+        self._positions[ticket] = replace(p, sl=p.price_open)
+        self._tag(ticket, "be")
+        self._save()
+        log.info(
+            "direct: #%s %s breakeven now: the book's stop moved to the entry %g; "
+            "each copy holds its own cost-covered level",
+            ticket,
+            p.symbol,
+            p.price_open,
+        )
+        return None
+
     def modify_order(
         self, ticket: int, entry: float, sl: float, tp: float, expiration_utc: int
     ) -> str | None:

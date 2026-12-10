@@ -1616,6 +1616,49 @@ class Engine:
                     self._ledger.set_breakeven_at(cfg.terminal_id, ticket, price)
         return None
 
+    def direct_breakeven_now(self, ticket: int) -> str | None:
+        """Move a direct position's stop to breakeven right now, each copy to its own level.
+
+        The book's own stop goes to its entry -- the virtual fill pays no commission, so
+        that *is* its breakeven -- and every copy is floored at its own fill plus its own
+        commission and slippage buffer, exactly as a fired armed breakeven is (see
+        ``_arm_breakevens``): the book's entry is fanned to the copies as a trigger they
+        are already past, never through ``modify_direct``, whose hand-moved stop would
+        mirror the bare entry verbatim and book each copy's costs as a loss. Refused
+        while the feed's price has not yet cleared some copy's costs, naming that copy.
+        """
+        with self._lock:
+            book = self._virtual
+            if book is None:
+                return self._NOT_TRADING
+            p = next((x for x in book.positions() if x.ticket == ticket), None)
+            if p is None:
+                return f"#{ticket} is not an open position in this book"
+            _, quotes = self._feed_quotes()
+            quote = quotes.get(p.symbol)
+            if quote is None:
+                return (
+                    f"no price for {p.symbol} from the feed yet, so the copies' "
+                    "cost-covered levels cannot be checked"
+                )
+            price = quote[0] if p.type is PositionType.BUY else quote[1]
+            problem = self._direct_be_unsound(ticket, price)
+            if problem is not None:
+                return problem
+            why = book.breakeven_now(ticket)
+            if why is not None:
+                return why
+            # The trigger each copy keeps is the book's entry -- a price the trade is
+            # already past -- so its floor lands the moment its own feed clears its own
+            # costs, and the floor only ever tightens the mirrored stop.
+            for cfg in self._cfg.slaves:
+                if cfg.invert:
+                    continue
+                for copy in self._ledger.believed(cfg.terminal_id):
+                    if copy.master_ticket == ticket and not copy.breakeven_exempt:
+                        self._ledger.set_breakeven_at(cfg.terminal_id, ticket, p.price_open)
+            return None
+
     def set_direct_partial_at(self, ticket: int, price: float, percent: float) -> str | None:
         """Arm a partial close on a direct position at a price, or clear it with 0.
 

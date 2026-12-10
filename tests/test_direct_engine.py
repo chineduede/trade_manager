@@ -614,6 +614,44 @@ def test_a_fired_breakeven_moves_each_copy_to_its_own_fill_plus_costs(pair: Engi
     assert gamma.synced_sl == pytest.approx(1.08520), "the mirror, tighter than its 1.08507"
 
 
+def test_breakeven_now_moves_each_copy_to_its_own_fill_plus_costs(pair: Engine) -> None:
+    """Breakeven now is a fired armed breakeven without the wait, not a hand stop-move:
+    the book's stop goes to its entry, and each copy is floored at its own fill plus its
+    own costs -- the live failure was the bare entry mirrored verbatim, a stop that still
+    lost each copy's slippage and commission."""
+    _pair_opens(pair)
+    _pair_holding(pair, current=1.08720, seq=3)
+    pair.virtual_tick()
+    assert pair.direct_breakeven_now(1) is None
+    assert pair.direct_positions()[0].sl == 1.08520, "the book's own breakeven is its entry"
+    for tid in (SLAVE, OTHER):
+        copy = pair._ledger.get_position(tid, 1)
+        assert copy is not None and copy.breakeven_at == 1.08520, "the entry, fanned as spent"
+    for _ in range(3):  # floors, mirrors and answers settle over a few ticks
+        for tid in (SLAVE, OTHER):
+            for cmd in _sent(pair, tid):
+                if cmd.op is ActionKind.MODIFY_SLTP:
+                    _ok_modify(pair, tid, cmd)
+        pair.virtual_tick()
+    beta = pair._ledger.get_position(SLAVE, 1)
+    gamma = pair._ledger.get_position(OTHER, 1)
+    assert beta is not None and gamma is not None
+    assert beta.breakeven_sl == pytest.approx(1.08547), "its own fill 1.08540 + 7 points"
+    assert beta.synced_sl == pytest.approx(1.08547)
+    assert gamma.synced_sl == pytest.approx(1.08520), "the mirror, tighter than its 1.08507"
+
+
+def test_breakeven_now_inside_a_copys_costs_is_refused_naming_it(pair: Engine) -> None:
+    """At 1.08520 the feed's bid is 1.08500: short of Beta's 1.08547 cost level, so a stop
+    there would book Beta's spread and commission as a loss. Refused, and nothing moves."""
+    _pair_opens(pair)
+    why = pair.direct_breakeven_now(1)
+    assert why is not None and "Beta" in why and "1.08547" in why
+    assert pair.direct_positions()[0].sl == 1.08000, "the book's stop stays"
+    copy = pair._ledger.get_position(SLAVE, 1)
+    assert copy is not None and copy.breakeven_at == 0.0, "nothing fanned anywhere"
+
+
 def test_arming_a_breakeven_inside_a_copys_costs_is_refused_naming_it(pair: Engine) -> None:
     _pair_opens(pair)
     why = pair.set_direct_breakeven_at(1, 1.08530)
