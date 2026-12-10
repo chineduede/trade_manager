@@ -18,6 +18,16 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.7",
+        "2026-12-10",
+        (
+            "The Account tab's phase picker now shows its choice. Clicking Phase 1-3"
+            " or Funded always registered — Save details saved the pick — but the"
+            " pressed button had no highlight, so the row looked dead. The chosen"
+            " phase now stands out the way every other picker's choice does.",
+        ),
+    ),
+    (
         "0.2.6",
         "2026-12-09",
         (
