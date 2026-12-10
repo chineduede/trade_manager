@@ -6015,11 +6015,15 @@ function renderHubFacts(live, readOnly) {
     var b = document.createElement('button');
     b.type = 'button';
     b.className = 'row-btn' + (c[0] === chosen ? ' armed' : '');
+    b.setAttribute('aria-pressed', String(c[0] === chosen));
     b.textContent = c[1];
     b.disabled = readOnly;
     b.addEventListener('click', function () {
       AHF.phase = c[0];
-      btns.forEach(function (x) { x.className = 'row-btn' + (x === b ? ' armed' : ''); });
+      btns.forEach(function (x) {
+        x.className = 'row-btn' + (x === b ? ' armed' : '');
+        x.setAttribute('aria-pressed', String(x === b));
+      });
     });
     btns.push(b);
     seg.appendChild(b);

@@ -33,6 +33,10 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " armed trigger gives. For a trade already hit by the old"
             " behaviour, pressing “breakeven now” again repairs it: the copies"
             " pick up their own cost-covered levels.",
+            "The Account tab's phase picker now shows its choice. Clicking Phase 1-3"
+            " or Funded always registered — Save details saved the pick — but the"
+            " pressed button had no highlight, so the row looked dead. The chosen"
+            " phase now stands out the way every other picker's choice does.",
         ),
     ),
     (
