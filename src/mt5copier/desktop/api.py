@@ -803,6 +803,19 @@ class DesktopApi:
             "each copy's stop moves to its own fill plus its own costs."
         )
 
+    def breakeven_now(self, ticket: int) -> dict[str, Any]:
+        """Move a direct position's stop to breakeven right now: the book's to its entry,
+        and each copy's to its own fill plus its own costs -- never the bare entry, which
+        on a copy that filled worse would still lose, commissions included."""
+        ticket = int(ticket)
+        why = self._engine.direct_breakeven_now(ticket)
+        if why is not None:
+            return _no(why)
+        return _ok(
+            f"#{ticket} is at breakeven: the book's stop at its entry, and each copy's "
+            "moves to its own fill plus its own costs."
+        )
+
     def partial_at(self, ticket: int, price: Any, percent: Any) -> dict[str, Any]:
         """Arm a partial close at a price on a direct position -- once the feed touches
         it, that percent closes and every copy mirrors the fraction -- or clear the arm

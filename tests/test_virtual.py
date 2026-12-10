@@ -307,6 +307,22 @@ def test_breakeven_refused_once_the_stop_is_past_the_entry(book: VirtualBook) ->
     assert why is not None and "already at or past" in why
 
 
+def test_breakeven_now_moves_the_stop_to_the_entry(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.breakeven_now(t) is None
+    assert book.positions()[0].sl == 1.08520  # the entry: the virtual fill pays nothing
+    assert "be" in book.tags()[t]
+    assert book.breakeven_now(t) is None, "already there is nothing to do, not an error"
+    assert book.breakeven_now(99) is not None
+
+
+def test_breakeven_now_spends_an_armed_trigger(book: VirtualBook) -> None:
+    t = seed_buy(book)
+    assert book.set_breakeven_at(t, 1.08700) is None
+    assert book.breakeven_now(t) is None
+    assert not book.breakevens(), "now beat the trigger to it; firing later would be a no-op"
+
+
 def test_breakeven_clears_with_zero(book: VirtualBook) -> None:
     t = seed_buy(book)
     assert book.set_breakeven_at(t, 1.08700) is None

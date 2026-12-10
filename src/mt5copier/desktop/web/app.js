@@ -900,7 +900,7 @@ function planLines(r, part, be) {
     else if (part.mode === 'disarm') L.push('disarm the partial');
   }
   if (be) {
-    if (be.mode === 'now') L.push('stop → entry (' + px(r.entry) + ')');
+    if (be.mode === 'now') L.push('stop → entry (' + px(r.entry) + '), every copy at its own fill + costs');
     else if (be.mode === 'at') L.push('arm breakeven @ ' + be.price);
     else if (be.mode === 'r') L.push('arm breakeven at a profit of ' + be.r + 'R');
     else if (be.mode === 'disarm') L.push('disarm the breakeven');
@@ -921,7 +921,7 @@ function executePlan(r, part, be) {
     else if (part.mode === 'disarm') steps.push(function () { return api().partial_at(r.ticket, 0, 0); });
   }
   if (be) {
-    if (be.mode === 'now') steps.push(function () { return api().modify_position(r.ticket, r.entry, r.tp || 0); });
+    if (be.mode === 'now') steps.push(function () { return api().breakeven_now(r.ticket); });
     else if (be.mode === 'at') steps.push(function () { return api().breakeven_at(r.ticket, be.price); });
     else if (be.mode === 'r') steps.push(function () { return api().breakeven_at_r(r.ticket, be.r); });
     else if (be.mode === 'disarm') steps.push(function () { return api().breakeven_at(r.ticket, 0); });
@@ -993,7 +993,7 @@ function beScreen(r, keep) {
   var cards = {};
   [{
     mode: 'now', name: 'Now',
-    desc: 'the stop moves to the entry right away'
+    desc: 'the stop moves right away — the book’s to its entry, every copy’s to its own fill + costs'
   }, {
     mode: 'at', name: 'When the price touches',
     desc: 'arms it — the stop moves the moment the feed gets there'

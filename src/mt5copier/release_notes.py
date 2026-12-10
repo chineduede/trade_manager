@@ -21,6 +21,18 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "0.2.7",
         "2026-12-10",
         (
+            "Breakeven now really is breakeven on every copy. The dialog's"
+            " “breakeven now” used to move the stop to the entry as if you had"
+            " dragged it there by hand, so every copy mirrored the book's bare"
+            " entry — on a copy that filled a little worse, a stop that still"
+            " lost its slippage and its commission. It now does what the armed"
+            " breakeven always did: the book's stop goes to its entry, and each"
+            " copy's moves to its own fill plus its own costs, never looser."
+            " While the price hasn't yet cleared some copy's costs, the button"
+            " says so and does nothing, naming the copy — the same refusal an"
+            " armed trigger gives. For a trade already hit by the old"
+            " behaviour, pressing “breakeven now” again repairs it: the copies"
+            " pick up their own cost-covered levels.",
             "The Account tab's phase picker now shows its choice. Clicking Phase 1-3"
             " or Funded always registered — Save details saved the pick — but the"
             " pressed button had no highlight, so the row looked dead. The chosen"
