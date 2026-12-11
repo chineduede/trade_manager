@@ -232,8 +232,46 @@ input.accent-red { border-left: 3px solid var(--red); }
 input.accent-green { border-left: 3px solid var(--green); }
 
 .symbol-wrap { position: relative; display: flex; }
-.symbol-wrap svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
-.symbol-wrap input { padding-left: 36px; }
+.symbol-wrap > svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.symbol-wrap input { padding-left: 36px; padding-right: 46px; }
+#watch-star {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 38px; height: 38px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--faint);
+  display: flex; align-items: center; justify-content: center;
+}
+#watch-star svg { fill: none; }
+#watch-star:hover { background: var(--panel); color: var(--blue); }
+#watch-star.on { color: var(--blue); }
+#watch-star.on svg { fill: currentColor; }
+
+/* --- the watch strip: the symbols being stalked, live-priced, one click from the ticket -- */
+#watch-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg); border: 1px solid var(--hairline-soft); border-radius: 10px;
+}
+.wchip {
+  display: flex; align-items: stretch;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-raise); overflow: hidden;
+}
+.wchip-go {
+  display: flex; align-items: center; gap: 8px;
+  border: 0; background: transparent; color: var(--fg);
+  padding: 0 10px; height: 34px; font-weight: 600; font-size: 13px;
+}
+.wchip-bid { font-family: var(--mono); font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.wchip.active { background: var(--fg); border-color: var(--fg); }
+.wchip.active .wchip-go { color: var(--bg); }
+.wchip.active .wchip-bid { color: var(--border); }
+.wchip-x {
+  display: none; border: 0; background: transparent; color: var(--muted);
+  padding: 0 8px 0 0; align-items: center; font-size: 13px;
+}
+.wchip:hover .wchip-x { display: flex; }
+.wchip.active .wchip-x { color: var(--bg); }
+#watch-note { margin-left: auto; font-size: 12px; color: var(--faint); }
 
 .seg-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .seg-row button {

@@ -755,6 +755,64 @@ def test_an_unchanged_watch_is_not_resent(engine: Engine) -> None:
     assert len(watches) == 1
 
 
+def test_the_watch_strip_is_watched_and_warmed_as_one_set(engine: Engine) -> None:
+    """The ticket's symbol and the starred ones travel together: one watch to the feed, one
+    warm per slave, re-sent only when the set changes -- so stalking two symbols keeps both
+    quoting and both warm on every slave the whole time."""
+    feed(engine, EURUSD_QUOTE)
+    engine.watch_direct(("usdjpy", "EURJPY", " usdjpy "))
+    engine.virtual_tick()
+    watches = [c for c in engine._workers[SLAVE].cmd_q.sent if isinstance(c, WatchCommand)]
+    assert watches and watches[-1].symbols == ("EURJPY", "USDJPY")
+    warms = [c for c in engine._workers[SLAVE].cmd_q.sent if isinstance(c, WarmCommand)]
+    assert warms and warms[-1].symbols == ("EURJPY", "USDJPY")
+    engine.watch_direct(("EURJPY", "USDJPY"))
+    warms = [c for c in engine._workers[SLAVE].cmd_q.sent if isinstance(c, WarmCommand)]
+    assert len(warms) == 1, "the same set is not re-warmed"
+    engine.watch_direct(("EURJPY", "USDJPY", "GBPUSD"))
+    warms = [c for c in engine._workers[SLAVE].cmd_q.sent if isinstance(c, WarmCommand)]
+    assert len(warms) == 2, "a grown set re-warms once, carrying the whole set"
+    assert warms[-1].symbols == ("EURJPY", "GBPUSD", "USDJPY")
+
+
+def test_the_watch_set_joins_the_books_symbols_on_the_feed(engine: Engine) -> None:
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
+    engine.watch_direct(("USDJPY", "EURJPY"))
+    engine.virtual_tick()
+    watches = [c for c in engine._workers[SLAVE].cmd_q.sent if isinstance(c, WatchCommand)]
+    assert watches[-1].symbols == ("EURJPY", "EURUSD", "USDJPY")
+
+
+def test_an_emptied_watch_falls_back_to_the_books_symbols(engine: Engine) -> None:
+    feed(engine, EURUSD_QUOTE)
+    engine.virtual_tick()  # baseline
+    engine.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 0.0)
+    engine.watch_direct(("USDJPY",))
+    engine.virtual_tick()
+    engine.watch_direct(None)
+    engine.virtual_tick()
+    watches = [c for c in engine._workers[SLAVE].cmd_q.sent if isinstance(c, WatchCommand)]
+    assert watches[-1].symbols == ("EURUSD",)
+
+
+def test_desktop_state_answers_the_watch_quotes(engine: Engine) -> None:
+    """The page restates its watch strip on every poll, comma-joined; the answer carries a
+    quote row per watched symbol, null while the feed has none, in the strip's own order."""
+    from mt5copier.desktop.api import DesktopApi
+
+    feed(engine, EURUSD_QUOTE, Quote(symbol="USDJPY", bid=155.742, ask=155.747))
+    engine.virtual_tick()
+    api = DesktopApi(engine._cfg, engine)
+    out = api.state("EURUSD", "M5", "usdjpy, xauusd")
+    assert [r["symbol"] for r in out["watch"]] == ["USDJPY", "XAUUSD"]
+    rows = {r["symbol"]: r for r in out["watch"]}
+    assert rows["USDJPY"]["bid"] == 155.742 and rows["USDJPY"]["ask"] == 155.747
+    assert rows["XAUUSD"]["bid"] is None, "no quote yet reads as unknown, never zero"
+    assert engine._watch_extra == ("EURUSD", "USDJPY", "XAUUSD")
+
+
 def test_direct_quote_reads_the_feed(engine: Engine) -> None:
     feed(engine, EURUSD_QUOTE)
     engine.virtual_tick()
