@@ -18,6 +18,27 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.8",
+        "2026-12-11",
+        (
+            "The chart panel grew a watch strip. Star the ticket's symbol and it"
+            " stays as a chip with a live price — the feed quotes every starred"
+            " symbol and every slave keeps them selected the whole time, so when"
+            " your trigger comes on the other symbol you were stalking, one click"
+            " on its chip puts it on the ticket with its quote already flowing."
+            " Up to eight symbols; × on a chip (or unstarring) lets one go;"
+            " Alt+1…8 jumps by position.",
+            "The ticket now remembers your levels per symbol. Switching symbols"
+            " used to clear the form — right when you needed it fastest. Now the"
+            " plan you typed follows its symbol: switch away and back and the"
+            " stop, entry, target, ratio and order type return, with a note"
+            " saying when they were left. Placing the trade uses the plan up,"
+            " Reset forgets it, and levels older than a day are dropped —"
+            " yesterday's prices are not a plan. Switching back to a symbol also"
+            " redraws its last-seen bars immediately while fresh ones load.",
+        ),
+    ),
+    (
         "0.2.7",
         "2026-12-10",
         (

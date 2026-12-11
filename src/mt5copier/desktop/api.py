@@ -534,18 +534,31 @@ class DesktopApi:
 
     # --- reading ----------------------------------------------------------------------------
 
-    def state(self, symbol: str, _timeframe: str = "") -> dict[str, Any]:
+    def state(self, symbol: str, _timeframe: str = "", watch: str = "") -> dict[str, Any]:
         """Everything the page redraws from, in one call per poll.
 
         Asking is part of reading, exactly as with the engine's own accessors: the ticket's
-        symbol is put on the feed's watch here, so the quote starts flowing while the person
-        is still typing.
+        symbol and the watch strip's are put on the feed's watch here, so their quotes start
+        flowing while the person is still typing (or stalking). ``watch`` is the strip,
+        comma-joined -- the page owns the list and restates it per poll, exactly as it does
+        the ticket's symbol.
         """
         engine = self._engine
         cfg = self._cfg
         symbol = (symbol or "").strip().upper()
-        engine.watch_direct(symbol or None)
+        watched = [w for w in (s.strip().upper() for s in (watch or "").split(",")) if w]
+        engine.watch_direct(([symbol] if symbol else []) + watched or None)
         quote = engine.direct_quote(symbol) if symbol else None
+        watch_rows = []
+        for name in watched:
+            wq = engine.direct_quote(name)
+            watch_rows.append(
+                {
+                    "symbol": name,
+                    "bid": wq.bid if wq is not None else None,
+                    "ask": wq.ask if wq is not None else None,
+                }
+            )
 
         feed_tid = engine.direct_feed()
         now = time.time()
@@ -597,6 +610,7 @@ class DesktopApi:
             "receiving": receiving,
             "feed": cfg.display_name(feed_tid) if feed_tid is not None else None,
             "quote": {"bid": quote.bid, "ask": quote.ask} if quote is not None else None,
+            "watch": watch_rows,
             "book": rows,
             "sizing": sizing_rows,
             "sizingResting": sizing_resting,

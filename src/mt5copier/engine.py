@@ -414,12 +414,12 @@ class Engine:
         self._feed_tid: str | None = None
         """The terminal whose quotes feed the book, as last picked: the pinned one when it is
         connected, else any connected MT5 slave. Remembered only to announce changes."""
-        self._watch_extra: str | None = None
-        self._warm_sent: dict[str, str] = {}
-        """Per MT5 slave, the ticket symbol last sent to warm (select) there -- see
+        self._watch_extra: tuple[str, ...] = ()
+        """The symbols the ticket and its watch strip are previewing beyond what the book
+        holds, sorted and deduplicated, so their quotes are live before anything is placed."""
+        self._warm_sent: dict[str, tuple[str, ...]] = {}
+        """Per MT5 slave, the preview symbols last sent to warm (select) there -- see
         :meth:`_warm_slaves`."""
-        """One symbol the order ticket is previewing beyond what the book holds, so its quote
-        is live before anything is placed."""
         self._watch_sent: tuple[str, WatchCommand] | None = None
         """The watch last sent and to whom, so an unchanged watch costs no queue traffic."""
         self._rates: RatesResult | None = None
@@ -1288,7 +1288,7 @@ class Engine:
             return
         needed = book.symbols()
         if self._watch_extra:
-            needed = needed | {self._watch_extra}
+            needed = needed | set(self._watch_extra)
         # The effective decoration, not the raw config: the feed must find its own name for
         # each clean symbol again, and an inferred suffix is part of how it was taken off.
         prefix, suffix = self._decor_of(feed_tid)
@@ -1325,34 +1325,40 @@ class Engine:
         with self._lock:
             return self._virtual is not None
 
-    def watch_direct(self, symbol: str | None) -> None:
-        """Tell the feed to quote one extra symbol: the one on the ticket, before anything is
-        placed on it, so the person sees a live price while they type -- and tell every
-        connected MT5 slave to select it, so its first tick has usually started by the time
-        an order lands on it."""
+    def watch_direct(self, symbols: str | Sequence[str] | None) -> None:
+        """Tell the feed to quote these extra symbols -- the one on the ticket plus the
+        watch strip's -- before anything is placed on them, so the person sees live prices
+        while they stalk, and tell every connected MT5 slave to select them, so a symbol's
+        first tick has usually started by the time an order lands on it."""
+        if isinstance(symbols, str):
+            symbols = (symbols,)
         with self._lock:
-            self._watch_extra = self._feed_clean(symbol) if symbol else None
+            self._watch_extra = tuple(
+                sorted({self._feed_clean(s.strip()) for s in (symbols or ()) if s and s.strip()})
+            )
             self._warm_slaves(self._watch_extra)
 
-    def _warm_slaves(self, symbol: str | None) -> None:
-        """Send the ticket's symbol to every enabled MT5 slave worker as a
-        :class:`WarmCommand`, once per symbol per worker: each resolves it with its own
-        decoration and selects it into Market Watch, quoting nothing back. An MT5 symbol
+    def _warm_slaves(self, symbols: tuple[str, ...]) -> None:
+        """Send the preview symbols to every enabled MT5 slave worker as one
+        :class:`WarmCommand`, once per set per worker: each resolves them with its own
+        decoration and selects them into Market Watch, quoting nothing back. An MT5 symbol
         selected only at order time can sit tickless right when the margin guard and the
-        open ask for its first price; warming it as it is chosen on the ticket closes that
-        gap, with the executor's tick-tolerant first read as the fallback. cTrader slaves
-        subscribe on demand and need none of this. Caller holds the lock."""
-        if not symbol or self._virtual is None:
+        open ask for its first price; warming it as it is chosen on the ticket (or starred
+        onto the watch strip) closes that gap, with the executor's tick-tolerant first read
+        as the fallback. Selection is idempotent on the terminal, so a grown set re-sending
+        symbols already warm costs nothing. cTrader slaves subscribe on demand and need none
+        of this. Caller holds the lock."""
+        if not symbols or self._virtual is None:
             return
         for tid, worker in self._workers.items():
             tcfg = self._cfg.terminals.get(tid)
             if tcfg is None or tcfg.is_ctrader or not tcfg.enabled or tcfg.hidden:
                 continue
-            if self._warm_sent.get(tid) == symbol:
+            if self._warm_sent.get(tid) == symbols:
                 continue
             prefix, suffix = self._decor_state(tid)[0]
             cmd = WarmCommand(
-                symbols=(symbol,),
+                symbols=symbols,
                 symbol_prefix=prefix,
                 symbol_suffix=suffix,
                 symbol_map=tuple(sorted(tcfg.symbol_map.items())),
@@ -1360,9 +1366,9 @@ class Engine:
             try:
                 worker.cmd_q.put_nowait(cmd)
             except Exception as exc:
-                log.debug("could not warm %s on %s: %r", symbol, tid[:8], exc)
+                log.debug("could not warm %s on %s: %r", ", ".join(symbols), tid[:8], exc)
                 continue
-            self._warm_sent[tid] = symbol
+            self._warm_sent[tid] = symbols
 
     def direct_quote(self, symbol: str) -> Quote | None:
         """The feed's current price for one clean symbol name, or None while unknown."""

@@ -31,8 +31,13 @@ var S = {
   guardSeen: null,     // guard-event keys already toasted; null until the first poll primes it
   problemSeen: null,   // plain-failure keys already toasted, primed the same way
   page: 'trading',     // which page owns #main: 'trading' or 'terminals'
-  openCopies: {}       // book tickets whose copies are unfolded beneath their row
+  openCopies: {},      // book tickets whose copies are unfolded beneath their row
+  watch: [],           // the watch strip's symbols, in the order they were starred
+  memo: {}             // per-symbol ticket memory: the levels typed, waiting to come back
 };
+
+var WATCH_CAP = 8;     // chips on the strip; each one rides every feed snapshot and warm
+var MEMO_TTL_MS = 24 * 3600 * 1000; // levels planned on yesterday's prices are a trap
 
 var defaultRr = '';
 try {
@@ -41,7 +46,22 @@ try {
   defaultRr = localStorage.getItem('dt-rr') || '';
   var savedPage = localStorage.getItem('dt-page');
   if (['terminals', 'guards', 'news', 'history', 'settings'].indexOf(savedPage) >= 0) S.page = savedPage;
+  var rawWatch = localStorage.getItem('dt-watch') || '';
+  S.watch = rawWatch ? rawWatch.split(',').filter(function (s) { return s; }) : [];
+  var rawMemo = JSON.parse(localStorage.getItem('dt-memo') || '{}');
+  var memoCutoff = Date.now() - MEMO_TTL_MS;
+  Object.keys(rawMemo).forEach(function (k) {
+    if (rawMemo[k] && rawMemo[k].at > memoCutoff) S.memo[k] = rawMemo[k];
+  });
 } catch (e) { /* storage may be unavailable; defaults are fine */ }
+
+function saveWatch() {
+  try { localStorage.setItem('dt-watch', S.watch.join(',')); } catch (e) { /* fine */ }
+}
+
+function saveMemos() {
+  try { localStorage.setItem('dt-memo', JSON.stringify(S.memo)); } catch (e) { /* fine */ }
+}
 
 function rememberRr(text) {
   // The last rr that meant something becomes the default, restarts included.
@@ -1716,6 +1736,7 @@ function placeOrder() {
   var t = renderTicket();
   if (!t || t.problem || S.placing) return;
   S.placing = true;
+  var placedSym = S.symbol;
   api().place({
     symbol: S.symbol,
     side: t.side,
@@ -1727,6 +1748,7 @@ function placeOrder() {
   }).then(function (r) {
     S.placing = false;
     if (r.ok) {
+      memoForget(placedSym); // the plan was executed; it must not reappear on a switch back
       S.placedUntil = Date.now() + 1500;
       setTimeout(renderTicket, 1600);
       toast(r.message, 'ok');
@@ -1748,13 +1770,14 @@ var polling = false;
 function poll() {
   if (polling || !window.pywebview) return;
   polling = true;
-  api().state(S.symbol, S.tf).then(function (live) {
+  api().state(S.symbol, S.tf, S.watch.join(',')).then(function (live) {
     polling = false;
     S.live = live;
     noteGuardEvents(live.guardEvents || []);
     noteProblemEvents(live.problemEvents || []);
     noteIdleEvents(live.idleEvents || []);
     renderShell();
+    renderWatch();
     renderBook();
     if (S.mode === 'modify' && S.modRow) {
       // The trade may have closed, filled or been partially closed under us.
@@ -1774,10 +1797,85 @@ function poll() {
 }
 
 var ratesBusy = false;
-function symbolChanged() {
+
+// --- per-symbol ticket memory ----------------------------------------------------------------
+// The levels typed for a symbol follow it: switching away saves them, switching back restores
+// them, so a trigger on the other stalked symbol never means retyping a plan under pressure.
+
+function memoSave(sym) {
+  // The outgoing symbol's plan, kept exactly as it stands. All-blank means no plan: a kept
+  // empty memo would shadow the restore notice and hold a dead key forever.
+  if (!sym || S.mode !== 'new') return;
+  var stop = $('f-stop').value.trim();
+  var entry = $('f-entry').value.trim();
+  var tp = $('f-tp').value.trim();
+  if (!stop && !entry && !tp) {
+    if (S.memo[sym]) { delete S.memo[sym]; saveMemos(); }
+    return;
+  }
+  S.memo[sym] = {
+    stop: stop, entry: entry, tp: tp,
+    rr: $('f-rr').value.trim(),
+    expiry: $('f-expiry').value.trim(),
+    type: S.type, touched: S.lastTouched,
+    at: Date.now()
+  };
+  saveMemos();
+}
+
+function memoRestore(sym) {
+  // The incoming symbol's plan, back as it was left: fields, order type and which of
+  // rr/target spoke last, so the sync resumes mid-thought. Says so, with the time.
+  var m = S.memo[sym];
+  if (!m || Date.now() - m.at > MEMO_TTL_MS) return false;
+  $('f-stop').value = m.stop;
+  $('f-entry').value = m.entry;
+  $('f-tp').value = m.tp;
+  if (m.rr) $('f-rr').value = m.rr;
+  $('f-expiry').value = m.expiry || '';
+  S.type = m.type || 'market';
+  document.querySelectorAll('#type-row button').forEach(function (b) {
+    b.setAttribute('aria-pressed', String(b.dataset.type === S.type));
+  });
+  $('pending-fields').hidden = S.type === 'market';
+  S.lastTouched = m.touched || 'rr';
+  var when = new Date(m.at);
+  var hh = ('0' + when.getHours()).slice(-2) + ':' + ('0' + when.getMinutes()).slice(-2);
+  S.notice = 'Your ' + sym + ' levels are back (' + hh + ') — Reset clears them.';
+  S.noticeTone = '';
+  return true;
+}
+
+function memoForget(sym) {
+  if (sym && S.memo[sym]) { delete S.memo[sym]; saveMemos(); }
+}
+
+// --- the candle cache ------------------------------------------------------------------------
+// The last bars seen per symbol|timeframe, so switching back redraws the chart on the spot
+// while the fresh request round-trips. In-memory only: restart starts clean.
+var candleCache = {};
+
+function cacheCandles(key, candles, meta) {
+  var keys = Object.keys(candleCache);
+  if (keys.length > 16 && !candleCache[key]) delete candleCache[keys[0]];
+  candleCache[key] = { candles: candles, meta: meta || null };
+}
+
+function cacheShow() {
+  var hit = candleCache[S.symbol + '|' + S.tf];
+  if (!hit || !hit.candles.length) return;
+  if (hit.meta) { S.meta = hit.meta; S.metaSymbol = S.symbol; }
+  showCandles(hit.candles);
+  setMsg('');
+}
+
+function symbolChanged(prev) {
   // A new symbol invalidates everything priced in the old one: the typed levels, the
   // bars, and the lines drawn from both. Left standing, the old stop draws thousands
   // away from the new price and the old candles pin the scale to the wrong range.
+  // The old symbol's plan is saved first, and the new one's restored after — only a
+  // symbol with no memory lands on a blank ticket.
+  if (prev && prev !== S.symbol) memoSave(prev);
   ['f-stop', 'f-entry', 'f-tp'].forEach(function (id) { $(id).value = ''; });
   // The TP the person touched belonged to the old symbol and was just cleared with it,
   // so rr speaks for the target again — otherwise the ticket keeps deferring to a blank
@@ -1787,6 +1885,101 @@ function symbolChanged() {
   S.meta = null;
   S.metaSymbol = '';
   showCandles([]);
+  if (!memoRestore(S.symbol)) {
+    S.notice = '';
+    S.noticeTone = '';
+  }
+  cacheShow();
+  renderStar();
+  renderWatch();
+}
+
+// --- the watch strip -------------------------------------------------------------------------
+// The symbols being stalked: the feed quotes all of them and every slave stays warm on all of
+// them the whole time, so clicking a chip costs nothing — the quote is already flowing.
+
+var watchDrawn = null; // what the chips were last built from; bids update in place
+
+function renderWatch() {
+  var row = $('watch-row');
+  if (!row) return;
+  var key = S.watch.join(',');
+  if (key !== watchDrawn) {
+    watchDrawn = key;
+    row.textContent = '';
+    S.watch.forEach(function (name) {
+      var chip = document.createElement('div');
+      chip.className = 'wchip';
+      chip.dataset.sym = name;
+      var go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'wchip-go';
+      go.title = 'Put ' + name + ' on the ticket';
+      var nm = document.createElement('span');
+      nm.textContent = name;
+      var bid = document.createElement('span');
+      bid.className = 'wchip-bid';
+      bid.textContent = '—';
+      go.appendChild(nm);
+      go.appendChild(bid);
+      go.addEventListener('click', function () { pickWatch(name); });
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'wchip-x';
+      x.setAttribute('aria-label', 'Stop watching ' + name);
+      x.textContent = '×';
+      x.addEventListener('click', function () { unwatch(name); });
+      chip.appendChild(go);
+      chip.appendChild(x);
+      row.appendChild(chip);
+    });
+    var note = document.createElement('span');
+    note.id = 'watch-note';
+    row.appendChild(note);
+  }
+  var quotes = {};
+  ((S.live && S.live.watch) || []).forEach(function (w) { quotes[w.symbol] = w; });
+  row.querySelectorAll('.wchip').forEach(function (chip) {
+    var name = chip.dataset.sym;
+    chip.classList.toggle('active', name === S.symbol);
+    var w = quotes[name];
+    var has = w && w.bid !== null && w.bid !== undefined;
+    chip.querySelector('.wchip-bid').textContent =
+      has ? String(Math.round(w.bid * 100000) / 100000) : '—';
+  });
+  var note2 = $('watch-note');
+  if (note2) note2.textContent = S.watch.length + ' of ' + WATCH_CAP + ' watched';
+  row.hidden = !S.watch.length;
+}
+
+function renderStar() {
+  var btn = $('watch-star');
+  if (!btn) return;
+  btn.hidden = !S.symbol;
+  var on = S.watch.indexOf(S.symbol) >= 0;
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', String(on));
+  btn.setAttribute('aria-label', on ? 'Stop watching ' + S.symbol : 'Watch ' + S.symbol);
+}
+
+function pickWatch(name) {
+  if (S.mode === 'modify') {
+    toast('Finish or cancel the modify first.', 'warn');
+    return;
+  }
+  if (!name || name === S.symbol) return;
+  var input = $('f-symbol');
+  input.value = name;
+  // The one input handler does the rest: memo save/restore, watch, poll, rates, title.
+  input.dispatchEvent(new Event('input'));
+}
+
+function unwatch(name) {
+  S.watch = S.watch.filter(function (w) { return w !== name; });
+  saveWatch();
+  renderStar();
+  renderWatch();
+  poll();
 }
 
 function pollRates() {
@@ -1808,6 +2001,7 @@ function pollRates() {
     }
     setMsg('');
     showCandles(r.candles);
+    if (asked === S.symbol) cacheCandles(asked + '|' + S.tf, r.candles, r.meta);
   }, function () { ratesBusy = false; });
 }
 
@@ -7210,11 +7404,11 @@ function wire() {
       ev.target.value = up;
       ev.target.setSelectionRange(at, at);
     }
+    var prev = S.symbol;
     S.symbol = up.trim();
-    symbolChanged();
+    symbolChanged(prev); // saves prev's plan, restores (or clears) the new symbol's
     try { localStorage.setItem('dt-symbol', S.symbol); } catch (e) { /* fine */ }
     $('chart-title').firstChild.textContent = (S.symbol || '—') + ' ';
-    S.notice = '';
     renderTicket();
     poll();
     pollRates();
@@ -7228,6 +7422,36 @@ function wire() {
   $('f-symbol').addEventListener('keydown', symbolDropKey);
   $('symbol-drop').addEventListener('mousedown', function (ev) { ev.preventDefault(); });
   $('chart-title').firstChild.textContent = (S.symbol || '—') + ' ';
+
+  $('watch-star').addEventListener('click', function () {
+    if (!S.symbol) return;
+    var i = S.watch.indexOf(S.symbol);
+    if (i >= 0) {
+      S.watch.splice(i, 1);
+      say(S.symbol + ' is off the watch strip.', '');
+    } else if (S.watch.length >= WATCH_CAP) {
+      say(WATCH_CAP + ' symbols is the cap — unstar one first.', 'bad');
+      return;
+    } else {
+      S.watch.push(S.symbol);
+      say(S.symbol + ' is on the watch strip; its quote stays live.', '');
+    }
+    saveWatch();
+    renderStar();
+    renderWatch();
+    poll(); // the engine learns the new list now, not on the next scheduled poll
+  });
+  renderStar();
+  renderWatch();
+
+  // Alt+1…Alt+8 jumps the ticket to that chip, counted left to right.
+  document.addEventListener('keydown', function (ev) {
+    if (!ev.altKey || ev.ctrlKey || ev.metaKey || S.page !== 'trading') return;
+    var n = parseInt(ev.key, 10);
+    if (!(n >= 1 && n <= S.watch.length)) return;
+    ev.preventDefault();
+    pickWatch(S.watch[n - 1]);
+  });
 
   ['f-stop', 'f-entry'].forEach(function (id) {
     $(id).addEventListener('input', function () { onLevelTyped(id === 'f-stop' ? 'sl' : 'entry'); });
@@ -7269,6 +7493,7 @@ function wire() {
     });
     document.querySelector('.chart-tf').textContent = '· ' + S.tf;
     S.candlesKey = '';
+    cacheShow(); // last-seen bars for this timeframe draw now; the fresh ones follow
     pollRates();
   });
   document.querySelectorAll('#tf-row button').forEach(function (b) {
@@ -7315,6 +7540,7 @@ function wire() {
     $('f-expiry').value = '';
     S.type = 'market';
     S.lastTouched = 'rr';
+    memoForget(S.symbol); // reset is also "forget this symbol's plan"
     document.querySelectorAll('#type-row button').forEach(function (b) {
       b.setAttribute('aria-pressed', String(b.dataset.type === 'market'));
     });
