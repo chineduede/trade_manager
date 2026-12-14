@@ -60,7 +60,7 @@ class Kind(StrEnum):
     FLOAT = "float"
     INT = "int"
     OPTIONAL_FLOAT = "optional_float"
-    """A number that may be left blank, meaning "not set" -- ``max_lot`` is the only one."""
+    """A number that may be left blank, meaning "not set" -- ``max_lot``, ``rr_override``."""
 
     CHOICE = "choice"
     FLAG = "flag"
@@ -215,6 +215,19 @@ SECTIONS: tuple[Section, ...] = (
                 "later stop move. Off, the ticket's target is sent exactly as written and "
                 "commission comes out of the win. A real master's target is never touched "
                 "either way.",
+            ),
+            EditableField(
+                "rr_override",
+                "R:R override",
+                Kind.OPTIONAL_FLOAT,
+                "Re-set each copy's target at this risk:reward from its own entry and stop: "
+                "1 makes every copy 1:1, whatever the master's target. Only trades carrying "
+                "both a stop and a target; one without copies as it stands. The copy's "
+                "target is then its own -- stop moves keep it, and the master moving its "
+                "target leaves it alone (clearing it still clears the copy's). The "
+                "net-of-costs pad, where it is on, applies on top. Blank follows the "
+                "master's target.",
+                placeholder="blank = follow the master",
             ),
         ),
     ),

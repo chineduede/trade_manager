@@ -3183,6 +3183,15 @@ class Engine:
             and action.kind
             in (ActionKind.OPEN, ActionKind.PLACE, ActionKind.MODIFY_SLTP, ActionKind.MODIFY_ORDER)
         )
+        # The R override is this slave's own policy about any master, real or virtual: the
+        # worker re-sets the copy's target at the slave's ratio and keeps it through later
+        # moves (the diff passes the resting target along; see reconcile's padded_tp).
+        rr_override = (
+            (cfg.rr_override or 0.0)
+            if action.kind
+            in (ActionKind.OPEN, ActionKind.PLACE, ActionKind.MODIFY_SLTP, ActionKind.MODIFY_ORDER)
+            else 0.0
+        )
         # A target parked as a breakeven exit licenses the worker's best effort: the flag
         # rides the command because only the worker can read this slave's own price, and
         # only this book knows the target's intent.
@@ -3232,9 +3241,10 @@ class Engine:
             constraints=constraints,
             tp_net_rr=tp_net_rr,
             tp_exit=tp_exit,
-            # Only while the pad is live: a slave switched to plain targets re-sends the
-            # ticket's own and belief forgets the pad with it.
-            padded_tp=action.padded_tp if tp_net_rr else 0.0,
+            rr_override=rr_override,
+            # Only while the pad or the override is live: a slave switched back to plain
+            # targets re-sends the ticket's own and belief forgets the pad with it.
+            padded_tp=action.padded_tp if tp_net_rr or rr_override else 0.0,
         )
 
         # Before sending, because an order that cannot be sent is answered on the spot.

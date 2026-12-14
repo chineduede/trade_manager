@@ -35,6 +35,23 @@ from .protocol import PositionType
 from .reconcile import CopiedPosition
 
 
+def override_target(
+    entry: float, sl: float, tp: float, rr: float, direction: PositionType, digits: int
+) -> float | None:
+    """The copy's own target at ``rr`` times its entry-to-stop distance, or None when the
+    trade carries no overridable R: no stop (the distance is undefined), no target (a trade
+    the master left open-ended is copied open-ended, never given one), or a degenerate zero
+    distance. Pure price geometry, measured on the slave-facing levels the command already
+    carries -- an inverted copy's own stop and target, not the master's."""
+    if rr <= 0 or not tp or not sl:
+        return None
+    dist = abs(entry - sl)
+    if dist <= 0:
+        return None
+    way = 1.0 if direction is PositionType.BUY else -1.0
+    return round(entry + way * rr * dist, digits)
+
+
 def buffer_distance(copy: CopiedPosition, cfg: TerminalConfig) -> float | None:
     """How far past entry the stop goes, in price: commission plus slippage.
 

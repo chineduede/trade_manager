@@ -307,6 +307,17 @@ def test_a_moved_target_clears_the_pad_for_good() -> None:
     assert moved[0].padded_tp == 0.0, "a moved target goes out as the person wrote it"
 
 
+def test_an_r_override_keeps_the_copys_own_target_through_a_master_target_move() -> None:
+    """On a slave with an R override the copy's target is its own for good: the master's
+    move still goes out (belief syncs to it), but the action keeps carrying the resting
+    target for the worker to re-send verbatim."""
+    c = replace(copied(sl=1.0800, tp=1.0950), padded_tp=1.0900)
+    moved = reconcile_slave([pos(sl=1.0800, tp=1.0990)], [c], slave(rr_override=1.0))
+    assert [a.kind for a in moved] == [ActionKind.MODIFY_SLTP]
+    assert moved[0].tp == pytest.approx(1.0990), "the master's level, for belief"
+    assert moved[0].padded_tp == pytest.approx(1.0900), "the copy's own, for the wire"
+
+
 def test_closes_are_emitted_before_opens() -> None:
     actions = reconcile_slave([pos(ticket=2)], [copied(ticket=1)], slave())
     assert [a.kind for a in actions] == [ActionKind.CLOSE, ActionKind.OPEN]

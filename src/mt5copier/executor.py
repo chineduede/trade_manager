@@ -30,7 +30,7 @@ from dataclasses import replace
 from enum import Enum
 from typing import Any, Protocol
 
-from .breakeven import stop_past_entry
+from .breakeven import override_target, stop_past_entry
 from .execution import (
     OrderFilling,
     OrderTime,
@@ -193,6 +193,7 @@ class Executor:
         if facts is None:
             return self._fail(cmd, error=f"no symbol_info for {symbol!r}")
 
+        cmd = self._rr_override_target(cmd, symbol, facts.digits)
         cmd = self._net_rr_target(cmd, symbol, facts)
         sizing = self._size(cmd, symbol, facts)
         if not sizing.ok or sizing.lots is None:
@@ -458,7 +459,7 @@ class Executor:
                 attempts=0,
             )
         symbol, direction, _ = live
-        if cmd.tp_net_rr:
+        if cmd.tp_net_rr or (cmd.rr_override and cmd.padded_tp):
             facts = self._session.symbol_facts(symbol)
             if facts is not None:
                 cmd = self._net_rr_target(cmd, symbol, facts)
@@ -651,7 +652,11 @@ class Executor:
             label=self._terminal_id[:8],
             symbol_map=dict(cmd.symbol_map),
         )
-        if cmd.tp_net_rr and resolved.ok and resolved.name is not None:
+        if (
+            (cmd.tp_net_rr or (cmd.rr_override and cmd.padded_tp))
+            and resolved.ok
+            and resolved.name is not None
+        ):
             facts = self._session.symbol_facts(resolved.name)
             if facts is not None:
                 cmd = self._net_rr_target(cmd, resolved.name, facts)
@@ -948,6 +953,33 @@ class Executor:
             return None
         return loss / step if loss else None
 
+    def _rr_override_target(self, cmd: OrderCommand, symbol: str, digits: int) -> OrderCommand:
+        """This slave's own risk:reward, overriding the master's target on OPEN and PLACE.
+
+        A 1:2 trade from the master lands as 1:1 on a slave set to 1 -- the copy's target is
+        re-set at ``rr_override`` times its own entry-to-stop distance. A trade without both
+        levels is copied as it stands: no stop means no R to multiply, and no target is a
+        deliberately open-ended trade, never given one. The result is remembered in
+        ``padded_tp``, the channel that already carries the slave's own resting target, so
+        every later stop move re-sends it verbatim and the master moving its own target
+        leaves the copy's alone. The net-of-costs pad, where it is on, applies on top of the
+        overridden target -- the realized ratio is then the override, net."""
+        if not cmd.rr_override or cmd.op not in (ActionKind.OPEN, ActionKind.PLACE):
+            return cmd
+        tp = override_target(cmd.entry, cmd.sl, cmd.tp, cmd.rr_override, cmd.direction, digits)
+        if tp is None:
+            return cmd
+        log.info(
+            "#%s on %s: target %g -> %g, the slave's own %g:1 reward on its %g stop distance",
+            cmd.master_ticket,
+            symbol,
+            cmd.tp,
+            tp,
+            cmd.rr_override,
+            abs(cmd.entry - cmd.sl),
+        )
+        return replace(cmd, tp=tp, padded_tp=tp)
+
     def _net_rr_target(self, cmd: OrderCommand, symbol: str, facts: SymbolFacts) -> OrderCommand:
         """A direct ticket's target, landed past itself so its risk:reward survives commission.
 
@@ -964,11 +996,23 @@ class Executor:
         and rub it off entirely in a moment the move cannot be priced. And a target the
         person moved is their own exact price now: it goes out as written, never re-padded
         (the diff cleared the pad, so belief forgets it below too)."""
-        if not cmd.tp_net_rr or not cmd.tp or not cmd.sl or cmd.commission_per_lot <= 0:
-            # Scrubbed so belief forgets a pad this command is about to write over.
-            return replace(cmd, padded_tp=0.0) if cmd.padded_tp else cmd
         if cmd.op in (ActionKind.MODIFY_SLTP, ActionKind.MODIFY_ORDER):
-            return replace(cmd, tp=cmd.padded_tp) if cmd.padded_tp else cmd
+            # The slave's own resting target -- an R override, a pad, or both -- goes out
+            # verbatim on every later move. A master clearing its target (tp 0) clears the
+            # copy's too: mirroring is mirroring.
+            keeps_own = bool(cmd.padded_tp and cmd.tp) and (
+                cmd.rr_override > 0
+                or (cmd.tp_net_rr and bool(cmd.sl) and cmd.commission_per_lot > 0)
+            )
+            if keeps_own:
+                return replace(cmd, tp=cmd.padded_tp)
+            return replace(cmd, padded_tp=0.0) if cmd.padded_tp else cmd
+        if not cmd.tp_net_rr or not cmd.tp or not cmd.sl or cmd.commission_per_lot <= 0:
+            # Scrubbed so belief forgets a pad this command is about to write over -- unless
+            # the R override just wrote it, which no pad gate may rub off.
+            if cmd.padded_tp and not cmd.rr_override:
+                return replace(cmd, padded_tp=0.0)
+            return cmd
         dist = abs(cmd.entry - cmd.sl)
         reward = abs(cmd.tp - cmd.entry)
         if dist <= 0 or reward <= 0:

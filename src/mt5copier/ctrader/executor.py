@@ -33,6 +33,7 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from ..breakeven import override_target
 from ..execution import Outcome, command_result
 from ..logging_setup import get_logger
 from ..protocol import (
@@ -223,6 +224,7 @@ class CTraderExecutor:
         if isinstance(prepared, OrderResult):
             return prepared
         name, symbol, lots, conversion, notes = prepared
+        cmd = self._rr_override_target(cmd, symbol)
         cmd = self._net_rr_target(cmd, symbol, conversion)
         result = await self._send_open(cmd, name, symbol, lots, conversion)
         return replace(result, guard=notes) if notes else result
@@ -338,6 +340,7 @@ class CTraderExecutor:
         if isinstance(prepared, OrderResult):
             return prepared
         name, symbol, lots, conversion, notes = prepared
+        cmd = self._rr_override_target(cmd, symbol)
         cmd = self._net_rr_target(cmd, symbol, conversion)
         result = await self._send_place(cmd, kind, name, symbol, lots, conversion)
 
@@ -460,7 +463,7 @@ class CTraderExecutor:
         await self._account.symbols_for({sid})
         symbol = self._account.symbols[sid]
         digits = symbol.digits
-        if cmd.tp_net_rr:
+        if cmd.tp_net_rr or (cmd.rr_override and cmd.padded_tp):
             cmd = self._net_rr_target(cmd, symbol, await self._conversion_for(symbol))
         limit = int(raw.orderType) == om.LIMIT
         resting_at = float(raw.limitPrice) if limit else float(raw.stopPrice)
@@ -610,6 +613,28 @@ class CTraderExecutor:
         rate = await self._account.conversion(symbol.quote_asset_id)
         return None if isinstance(rate, str) else rate
 
+    def _rr_override_target(self, cmd: OrderCommand, symbol: cv.SymbolInfo) -> OrderCommand:
+        """:meth:`mt5copier.executor.Executor._rr_override_target`, rule for rule: this
+        slave's own risk:reward on OPEN and PLACE, remembered in ``padded_tp`` so later
+        moves re-send it verbatim; the net-of-costs pad applies on top where it is on."""
+        if not cmd.rr_override or cmd.op not in (ActionKind.OPEN, ActionKind.PLACE):
+            return cmd
+        tp = override_target(
+            cmd.entry, cmd.sl, cmd.tp, cmd.rr_override, cmd.direction, symbol.digits
+        )
+        if tp is None:
+            return cmd
+        log.info(
+            "#%s on %s: target %g -> %g, the slave's own %g:1 reward on its %g stop distance",
+            cmd.master_ticket,
+            symbol.name,
+            cmd.tp,
+            tp,
+            cmd.rr_override,
+            abs(cmd.entry - cmd.sl),
+        )
+        return replace(cmd, tp=tp, padded_tp=tp)
+
     def _net_rr_target(
         self, cmd: OrderCommand, symbol: cv.SymbolInfo, conversion: float | None
     ) -> OrderCommand:
@@ -620,11 +645,23 @@ class CTraderExecutor:
         Computed exactly once, at the trade's first write: a stop-only modify re-sends the
         resting ``padded_tp`` verbatim, and a target the person moved goes out as written,
         never re-padded."""
-        if not cmd.tp_net_rr or not cmd.tp or not cmd.sl or cmd.commission_per_lot <= 0:
-            # Scrubbed so belief forgets a pad this command is about to write over.
-            return replace(cmd, padded_tp=0.0) if cmd.padded_tp else cmd
         if cmd.op in (ActionKind.MODIFY_SLTP, ActionKind.MODIFY_ORDER):
-            return replace(cmd, tp=cmd.padded_tp) if cmd.padded_tp else cmd
+            # The slave's own resting target -- an R override, a pad, or both -- goes out
+            # verbatim on every later move. A master clearing its target (tp 0) clears the
+            # copy's too: mirroring is mirroring.
+            keeps_own = bool(cmd.padded_tp and cmd.tp) and (
+                cmd.rr_override > 0
+                or (cmd.tp_net_rr and bool(cmd.sl) and cmd.commission_per_lot > 0)
+            )
+            if keeps_own:
+                return replace(cmd, tp=cmd.padded_tp)
+            return replace(cmd, padded_tp=0.0) if cmd.padded_tp else cmd
+        if not cmd.tp_net_rr or not cmd.tp or not cmd.sl or cmd.commission_per_lot <= 0:
+            # Scrubbed so belief forgets a pad this command is about to write over -- unless
+            # the R override just wrote it, which no pad gate may rub off.
+            if cmd.padded_tp and not cmd.rr_override:
+                return replace(cmd, padded_tp=0.0)
+            return cmd
         way = 1.0 if cmd.direction is PositionType.BUY else -1.0
         dist = abs(cmd.entry - cmd.sl)
         reward = abs(cmd.tp - cmd.entry)
@@ -840,7 +877,7 @@ class CTraderExecutor:
         await account.symbols_for({sid})
         symbol = account.symbols[sid]
         digits = symbol.digits
-        if cmd.tp_net_rr:
+        if cmd.tp_net_rr or (cmd.rr_override and cmd.padded_tp):
             # Before the already-matched check: the copy holds the padded target, so the
             # comparison must be against the padded ask or every tick would amend it.
             cmd = self._net_rr_target(cmd, symbol, await self._conversion_for(symbol))
