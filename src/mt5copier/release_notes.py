@@ -18,6 +18,19 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.9",
+        "2026-12-14",
+        (
+            "A detected terminal can now be opened without giving it a role. The"
+            " new open icon on an unassigned card (also under ···) launches the"
+            " terminal exactly as a double-click outside the app would — no"
+            " worker, no monitoring, no claim — and the card notes “open” while"
+            " it runs. Clicking again brings the running window to the front."
+            " The terminal stays unassigned and outlives the app; assigning it"
+            " later attaches to the running instance as always.",
+        ),
+    ),
+    (
         "0.2.8",
         "2026-12-11",
         (

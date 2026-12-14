@@ -2340,6 +2340,9 @@ var ACT_ICONS = {
     + '<path d="M8 2v3M2 8h3M16 19v3M19 16h3"></path>',
   key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 '
     + '7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>',
+  launch: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>'
+    + '<polyline points="15 3 21 3 21 9"></polyline>'
+    + '<line x1="10" y1="14" x2="21" y2="3"></line>',
   dots: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>'
     + '<circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>'
     + '<circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"></circle>'
@@ -2376,6 +2379,11 @@ function cardActions(c) {
   var acts = document.createElement('span');
   acts.className = 'tcard-acts';
   if (c.role === 'unassigned') {
+    if (!c.isCtrader && c.hasExe && !c.assignedBy) {
+      acts.appendChild(actBtn('launch',
+        c.running ? 'Open: already running — bring it to the front' : 'Open the terminal',
+        function () { tact(api().open_terminal(c.tid)); }));
+    }
     if (c.isCtrader) {
       acts.appendChild(actBtn('key', 'Log in to cTrader…', function () { ctraderLoginFlow(); }));
     } else if (c.canSwitch && !c.loggingIn) {
@@ -2455,6 +2463,7 @@ function terminalCard(c, live) {
     else {
       said = c.login ? 'logged in' : 'not logged in';
       if (c.isCtrader) said += ' · can copy, cannot feed';
+      else if (c.running) said += ' · open';
     }
     el.appendChild(cardLine(saidCls, said));
     if (c.loggingIn) {
@@ -3137,6 +3146,12 @@ function menuItems(c, live) {
       does('Make it a slave', function () { tact(api().assign_slave(c.tid)); });
     } else {
       does('Make it the master', function () { tact(api().assign_master(c.tid)); });
+    }
+    if (!c.isCtrader && c.hasExe && !c.assignedBy) {
+      does(c.running
+        ? 'The terminal is open — bring it to the front'
+        : 'Open the terminal (it stays unassigned)',
+        function () { tact(api().open_terminal(c.tid)); });
     }
     if (c.login) {
       does(c.accountName ? 'Rename this account…' : 'Name this account…',
