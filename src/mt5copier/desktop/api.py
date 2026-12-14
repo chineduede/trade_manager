@@ -30,6 +30,7 @@ from .. import (
     role_actions,
     shared_data,
     shared_db,
+    winfocus,
 )
 from .. import bins as bins_mod
 from .. import config as config_mod
@@ -50,7 +51,7 @@ from ..config import (
 from ..copy_stats import TerminalStats
 from ..ctrader import auth as ctrader_auth
 from ..day_book import MasterEvent, Outcome
-from ..discovery import discover_terminals
+from ..discovery import discover_terminals, find_terminal_pid
 from ..general_edit import (
     APPLIES_ON_CONNECT,
     DRY_RUN,
@@ -309,6 +310,10 @@ class DesktopApi:
         """Per terminal, (when it was checked, whether another saved account exists).
         Reading the account list walks the terminal's data folder; the cards poll every
         second, so the walk is paced here and dropped after a login changes the answer."""
+        self._running: dict[str, tuple[float, bool]] = {}
+        """Per unassigned terminal, (when it was checked, whether its process runs).
+        The answer costs a psutil sweep, so it is paced the way _switchable is; an
+        open_terminal primes it, so the card says 'open' without waiting a sweep."""
         self._busy_lock = threading.Lock()
         self._guards_stamp: int | None = None
         """The guards store's stamp as last read here. The store is shared by every
@@ -1040,6 +1045,12 @@ class DesktopApi:
             "badgeTier": badge_tier,
             "isCtrader": tcfg.is_ctrader,
             "hasExe": tcfg.exe_path is not None,
+            "running": (
+                tcfg.role is Role.UNASSIGNED
+                and not tcfg.is_ctrader
+                and tcfg.exe_path is not None
+                and self._terminal_running(tcfg)
+            ),
             "loggingIn": tid in self._logging_in,
             "canSwitch": assigned_by is None and self._can_switch_account(tcfg),
             "usable": tcfg.usable,
@@ -1470,6 +1481,68 @@ class DesktopApi:
         if gone:
             message += f", {len(gone)} removed from this machine"
         return _ok(message + ".")
+
+    # --- opening a terminal by hand -------------------------------------------------------------
+    # A detected terminal can be opened without giving it a role: the process is launched
+    # and forgotten, exactly as a double-click outside the app would -- no worker, no
+    # monitoring, no claim, and no record of the pid, so it outlives this window and no
+    # close path ever touches it. Assigning it later attaches to the running instance.
+
+    def _terminal_running(self, tcfg: TerminalConfig) -> bool:
+        """Whether a terminal from this exe runs right now, paced like _can_switch_account:
+        the answer costs a psutil sweep and the cards poll every second."""
+        if tcfg.exe_path is None:
+            return False
+        tid = tcfg.terminal_id
+        now = time.time()
+        hit = self._running.get(tid)
+        if hit is not None and now - hit[0] < 15.0:
+            return hit[1]
+        running = find_terminal_pid(tcfg.exe_path) is not None
+        self._running[tid] = (now, running)
+        return running
+
+    def open_terminal(self, tid: str) -> dict[str, Any]:
+        """Open an unassigned MT5 terminal standalone. Already open, it is brought to the
+        front instead -- the honest answer to a second click is the running window."""
+        tid = str(tid)
+        tcfg = self._cfg.terminals.get(tid)
+        if tcfg is None:
+            return _no("that terminal is gone; rescan")
+        name = self._cfg.display_name(tid)
+        if tcfg.role is not Role.UNASSIGNED:
+            return _no(f"{name} is assigned: its worker opens and closes it")
+        # Assigned in another profile: the install is in use there, so nothing here may
+        # touch it -- the same line _account_login_refused draws.
+        who = ownership.assigned_elsewhere(tcfg)
+        if who is not None:
+            return _no(f"{name} is assigned by profile {who!r}; it is theirs to open")
+        if tcfg.is_ctrader:
+            return _no(f"{name} is a cTrader account: there is no terminal to open")
+        if tcfg.exe_path is None:
+            return _no(f"{name} has no terminal executable")
+        exe = tcfg.exe_path
+        pid = find_terminal_pid(exe)
+        if pid is not None:
+            self._running[tid] = (time.time(), True)
+            if winfocus.focus_window_of_pid(pid):
+                return _ok(f"{name} is already open — brought to the front")
+            return _ok(f"{name} is already open")
+        try:
+            subprocess.Popen(  # noqa: S603 -- the discovered terminal's own executable
+                [str(exe)],
+                cwd=str(exe.parent),
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                close_fds=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            return _no(f"could not open {name}: {exc}")
+        self._running[tid] = (time.time(), True)
+        log.info("terminal %s opened by hand, unassigned", tid)
+        return _ok(f"{name} is opening — it stays unassigned")
 
     # --- account login ------------------------------------------------------------------------
     # The TUI's i flow: an unassigned MT5 terminal is logged into one of the accounts that

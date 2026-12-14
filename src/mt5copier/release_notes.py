@@ -21,6 +21,21 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "0.2.9",
         "2026-12-14",
         (
+            "A detected terminal can now be opened without giving it a role. The"
+            " new open icon on an unassigned card (also under ···) launches the"
+            " terminal exactly as a double-click outside the app would — no"
+            " worker, no monitoring, no claim — and the card notes “open” while"
+            " it runs. Clicking again brings the running window to the front."
+            " The terminal stays unassigned and outlives the app; assigning it"
+            " later attaches to the running instance as always.",
+            "A new guard for firms that forbid holding trades overnight or over"
+            " the weekend: Flat by the close. Pick the end of each day or the end"
+            " of the week, name the deadline in the broker's own server time —"
+            " read off its live ticks, never guessed — and some minutes before"
+            " it, every copy is closed and resting copies cancelled (or left, if"
+            " you say so), with no new trades taken while the window is open."
+            " Like the news guard it touches copies only, and the copier must be"
+            " running at the deadline to act.",
             "A slave can now override the master's risk:reward. Set R:R override"
             " to 1 in its Following settings and a 1:2 trade from the master"
             " lands as 1:1 — the copy's target is re-set at that ratio from its"

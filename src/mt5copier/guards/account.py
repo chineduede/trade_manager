@@ -49,6 +49,9 @@ class AccountView:
     decor: tuple[str, str, tuple[tuple[str, str], ...]] | None = None
     """This slave's symbol decoration -- ``(prefix, suffix, (master, slave) renames)`` -- so a
     position's broker name can be read back to the base name the catalog speaks."""
+    server_offset_s: float | None = None
+    """The broker's clock ahead of UTC, in seconds, derived from live ticks
+    (:class:`mt5copier.worker._ServerClock`); None until a tick has been seen."""
 
     @classmethod
     def of(
@@ -79,6 +82,7 @@ class AccountView:
             news=news,
             catalog=catalog,
             decor=decor,
+            server_offset_s=snap.server_offset_s,
         )
 
     def base_symbol(self, name: str) -> str:
