@@ -28,6 +28,14 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " it runs. Clicking again brings the running window to the front."
             " The terminal stays unassigned and outlives the app; assigning it"
             " later attaches to the running instance as always.",
+            "A new guard for firms that forbid holding trades overnight or over"
+            " the weekend: Flat by the close. Pick the end of each day or the end"
+            " of the week, name the deadline in the broker's own server time —"
+            " read off its live ticks, never guessed — and some minutes before"
+            " it, every copy is closed and resting copies cancelled (or left, if"
+            " you say so), with no new trades taken while the window is open."
+            " Like the news guard it touches copies only, and the copier must be"
+            " running at the deadline to act.",
         ),
     ),
     (

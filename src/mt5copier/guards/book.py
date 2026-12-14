@@ -164,6 +164,8 @@ class CloseAct:
     """``"close_worst"`` or ``"flatten"``."""
     why: str
     """How the rule stands: ``at 92% of its limit``."""
+    pendings: bool = True
+    """Whether a ``flatten`` cancels resting copies too; a session rule may leave them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -680,12 +682,20 @@ class GuardBook:
                     self._latch(key, given, status, now)
             line = _why(status)
             if status.action in _CLOSES:
+                keep = False
+                given = rules.get(status.rule_id)
+                if given is not None:
+                    params, _ = given.resolved()
+                    keep = params.get("pendings") == "keep"
                 closes.append(
                     CloseAct(
                         status.rule_id,
                         status.title,
                         status.action,
-                        _standing(status) or "past its limit",
+                        # A rule measured against a limit stands at a fraction of it; one
+                        # whose moment is the clock's (the session close) says its detail.
+                        _standing(status) or status.detail or "past its limit",
+                        pendings=not keep,
                     )
                 )
             if status.action in _HOLDS_BACK:
