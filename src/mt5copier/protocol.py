@@ -574,14 +574,22 @@ class OrderCommand:
     can say what a price move is worth in its account's money; unpriceable means the target
     goes unpadded, never guessed. Padding happens exactly once, when the trade is first
     written: see ``padded_tp`` for what every later modify does."""
+    rr_override: float = 0.0
+    """This slave's own risk:reward, overriding the master's target: on OPEN and PLACE the
+    worker re-sets the copy's target at this many times its own entry-to-stop distance, so a
+    1:2 trade from the master lands as 1:1 on a slave set to 1. Only a trade carrying both a
+    stop and a target; one without copies as it stands. The result is remembered in
+    ``padded_tp``, so every later stop move re-sends it verbatim and the master moving its
+    own target leaves the copy's alone. Composes with ``tp_net_rr`` where that is on: the
+    pad applies on top, keeping the override net of costs. 0 when the slave has no override."""
     padded_tp: float = 0.0
-    """MODIFY_SLTP and MODIFY_ORDER with ``tp_net_rr`` only: the padded target already
-    resting on the broker, passed while the ticket's own target has not moved since the pad
-    was computed. The worker re-sends it verbatim -- the pad is worked out once, at the
+    """MODIFY_SLTP and MODIFY_ORDER with ``tp_net_rr`` or ``rr_override`` only: the slave's
+    own target already resting on the broker -- padded, overridden, or both -- passed while
+    it still stands. The worker re-sends it verbatim -- it is worked out once, at the
     trade's first write, not re-derived per modify against a drifting conversion rate or a
-    momentarily unpriceable move. 0 when the ticket's target changed -- the person's exact
-    price then goes out as written, never re-padded -- and on every command that opens or
-    places."""
+    momentarily unpriceable move. 0 when the copy's target is the ticket's own again (a
+    target the person moved with no override goes out as written, never re-padded) and on
+    every command that opens or places."""
 
     tp_exit: bool = False
     """MODIFY_SLTP only: ``tp`` is a breakeven exit -- the target parked at the entry plus

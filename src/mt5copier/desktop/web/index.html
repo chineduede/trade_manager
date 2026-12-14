@@ -904,6 +904,12 @@
             <span class="field-note muted">Worked out once when the trade is first written, kept through stop moves. Off, the ticket's target goes out as written.</span>
             <span class="field-note red cfg-err" id="td-err-tp_net_rr"></span>
           </div>
+          <div class="field">
+            <label for="td-f-rr_override" class="flabel">R:R override</label>
+            <input id="td-f-rr_override" class="mono" data-name="rr_override" inputmode="decimal" autocomplete="off" placeholder="blank = follow the master">
+            <span class="field-note muted">re-set each copy's target at this R:R from its own entry and stop — 1 makes every copy 1:1, whatever the master's target. Trades without both a stop and a target copy as they stand; after the open the copy's target is its own, kept through stop moves and the master's target moves.</span>
+            <span class="field-note red cfg-err" id="td-err-rr_override"></span>
+          </div>
           <div class="hairline"></div>
           <div class="field">
             <span class="flabel">Trade</span>

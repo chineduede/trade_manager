@@ -36,6 +36,16 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " you say so), with no new trades taken while the window is open."
             " Like the news guard it touches copies only, and the copier must be"
             " running at the deadline to act.",
+            "A slave can now override the master's risk:reward. Set R:R override"
+            " to 1 in its Following settings and a 1:2 trade from the master"
+            " lands as 1:1 — the copy's target is re-set at that ratio from its"
+            " own entry and stop, worked out once at the open. From there the"
+            " copy's target is its own: stop moves keep it, the master moving"
+            " its target leaves it alone (clearing it still clears the copy's),"
+            " and the net-of-costs pad, where it is on, applies on top, so the"
+            " realized ratio is the override after commission. Trades without"
+            " both a stop and a target copy as they stand, and a blank follows"
+            " the master as always. MT5 and cTrader slaves alike.",
         ),
     ),
     (

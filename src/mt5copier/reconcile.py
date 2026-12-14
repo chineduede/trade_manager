@@ -774,8 +774,15 @@ def reconcile_slave(
                     tp=slave_tp,
                     slave_ticket=c.slave_ticket,
                     # The resting pad holds only while the ticket's target does: a target the
-                    # person moved is their exact price, sent as written by the worker.
-                    padded_tp=c.padded_tp if _same(slave_tp, c.synced_tp, _PRICE_EPS) else 0.0,
+                    # person moved is their exact price, sent as written by the worker. On a
+                    # slave with an R override the copy's target is its own for good -- the
+                    # master moving its target changes nothing but synced_tp, so it rides
+                    # along whatever moved.
+                    padded_tp=(
+                        c.padded_tp
+                        if cfg.rr_override or _same(slave_tp, c.synced_tp, _PRICE_EPS)
+                        else 0.0
+                    ),
                     breakeven_tp=breakeven_tp,
                     skip_reason=None if follow else SkipReason.SLTP_SYNC_DISABLED,
                     # Mirroring is mirroring: a master that clears its stop leaves the copy
@@ -945,9 +952,14 @@ def reconcile_slave_orders(
                     tp=slave_tp,
                     expiration_utc=o.expiration_utc,
                     slave_ticket=c.slave_ticket,
-                    # Same rule as a position: the pad rides the ticket's target alone. A
-                    # moved entry propagates exactly, with the resting padded target kept.
-                    padded_tp=c.padded_tp if _same(slave_tp, c.synced_tp, _PRICE_EPS) else 0.0,
+                    # Same rule as a position: the pad rides the ticket's target alone -- or,
+                    # with an R override, for good. A moved entry propagates exactly, with
+                    # the resting padded target kept.
+                    padded_tp=(
+                        c.padded_tp
+                        if cfg.rr_override or _same(slave_tp, c.synced_tp, _PRICE_EPS)
+                        else 0.0
+                    ),
                     skip_reason=None if cfg.copy_pending else SkipReason.PENDING_DISABLED,
                 )
             )

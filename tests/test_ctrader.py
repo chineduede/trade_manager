@@ -1255,6 +1255,43 @@ async def test_a_direct_open_lands_its_target_past_the_rr_by_the_commissions() -
     assert amend.stopLoss == pytest.approx(1.0990), "only the target moves"
 
 
+async def test_an_override_lands_the_target_at_the_slaves_own_ratio() -> None:
+    """Entry 1.1000, stop 1.0990, the master's 1.1030 is rr 3: a slave set to 1 lands its
+    copy's target one stop distance past entry, 1.1010, and remembers it as its own."""
+    api = FakeOpenApi()
+    cmd = _command(
+        ActionKind.OPEN,
+        entry=1.1000,
+        sl=1.0990,
+        tp=1.1030,
+        risk_amount=100.0,
+        rr_override=1.0,
+    )
+    results = await _results(api, cmd)
+    assert results[0].ok, results[0].error
+    (amend,) = _sent(api, oa.ProtoOAAmendPositionSLTPReq)
+    assert amend.takeProfit == pytest.approx(1.1010)
+    assert results[0].padded_tp == pytest.approx(1.1010)
+
+
+async def test_a_stop_move_resends_the_overridden_target_even_commission_free() -> None:
+    api = FakeOpenApi()
+    cmd = _command(
+        ActionKind.MODIFY_SLTP,
+        slave_ticket=77,
+        entry=1.1000,
+        sl=1.0995,
+        tp=1.1030,
+        rr_override=1.0,
+        padded_tp=1.1010,
+    )
+    results = await _results(api, cmd)
+    assert results[0].ok, results[0].error
+    (amend,) = _sent(api, oa.ProtoOAAmendPositionSLTPReq)
+    assert amend.takeProfit == pytest.approx(1.1010)
+    assert results[0].padded_tp == pytest.approx(1.1010)
+
+
 async def test_a_moved_target_goes_out_exactly_as_written() -> None:
     """Padding happens once, at the trade's first write: a target the person moved afterward
     is their exact price, sent as written and recorded with no pad."""

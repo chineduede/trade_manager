@@ -1294,6 +1294,66 @@ def test_a_sell_pads_its_target_downward() -> None:
     assert session.sent[0]["tp"] == pytest.approx(1.07470)
 
 
+# --- the slave's own R:R override --------------------------------------------------------------
+#
+# Same numbers: entry 1.08500, stop 1.08000 (a 0.00500 move), the master's target 1.09500
+# (rr 2). A slave set to 1 lands its copy's target one stop distance past entry: 1.09000.
+
+
+def test_an_override_lands_the_target_at_the_slaves_own_ratio() -> None:
+    session = FakeSession()
+    result = run(session, cmd(tp=1.09500, rr_override=1.0))
+    assert result.ok
+    assert session.sent[0]["tp"] == pytest.approx(1.09000)
+    assert result.padded_tp == pytest.approx(1.09000), "the copy's own target is remembered"
+
+
+def test_the_net_rr_pad_applies_on_top_of_the_override() -> None:
+    """Override first, pad second: (1 + 1) x $5 over $50,000 is 0.00020 past 1.09000."""
+    session = FakeSession()
+    result = run(session, cmd(tp=1.09500, rr_override=1.0, tp_net_rr=True, commission_per_lot=5.0))
+    assert session.sent[0]["tp"] == pytest.approx(1.09020)
+    assert result.padded_tp == pytest.approx(1.09020)
+
+
+def test_a_sell_override_lands_below_the_entry() -> None:
+    session = FakeSession()
+    run(
+        session,
+        cmd(direction=PositionType.SELL, entry=1.08500, sl=1.09000, tp=1.07500, rr_override=1.0),
+    )
+    assert session.sent[0]["tp"] == pytest.approx(1.08000)
+
+
+def test_a_trade_without_a_target_copies_without_one() -> None:
+    session = FakeSession()
+    result = run(session, cmd(rr_override=1.0))
+    assert session.sent[0].get("tp", 0.0) == 0.0
+    assert result.padded_tp is None
+
+
+def test_a_stop_move_resends_the_overridden_target_even_commission_free() -> None:
+    """The pad's verbatim re-send needed a commission; the override's must not."""
+    session = closing_session()
+    result = run(session, modify(sl=1.08200, rr_override=1.0, padded_tp=1.09000))
+    assert result.ok
+    assert session.sent[0]["tp"] == pytest.approx(1.09000)
+    assert result.padded_tp == pytest.approx(1.09000)
+
+
+def test_a_master_target_move_leaves_the_overridden_copy_alone() -> None:
+    session = closing_session()
+    run(session, modify(sl=1.08000, tp=1.09900, rr_override=1.0, padded_tp=1.09000))
+    assert session.sent[0]["tp"] == pytest.approx(1.09000)
+
+
+def test_a_master_clearing_its_target_clears_the_overridden_copys_too() -> None:
+    session = closing_session()
+    result = run(session, modify(sl=1.08500, tp=0.0, rr_override=1.0, padded_tp=1.09000))
+    assert session.sent[0]["tp"] == 0.0
+    assert result.padded_tp is None
+
+
 def test_a_moved_target_goes_out_exactly_as_written() -> None:
     """Padding happens once, at the trade's first write. A target the person moved afterward
     is their own exact price: the diff cleared the pad, and the modify sends the level as

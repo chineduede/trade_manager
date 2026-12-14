@@ -295,6 +295,16 @@ class TerminalConfig(BaseModel):
     target is sent exactly as written and commission comes out of the win. Ignored when
     copying a real master -- that trader's level is never touched either way."""
 
+    rr_override: float | None = Field(default=None, gt=0, le=100)
+    """This slave's own risk:reward, overriding the master's target: a copy opened with both
+    a stop and a target gets its target re-set at this many times its own entry-to-stop
+    distance, so a 1:2 trade from the master lands as 1:1 on a slave set to 1. A trade
+    without both levels copies as it stands -- no stop means no R, and no target is never
+    given one. Worked out once, at the trade's first write; after that the copy's target is
+    its own: stop moves re-send it verbatim and the master moving its target leaves it
+    alone (a master clearing its target still clears the copy's). The ``tp_net_rr`` pad,
+    where it is on, applies on top. None follows the master's target, the default."""
+
     # --- breakeven ---------------------------------------------------------------------------
     breakeven_mode: BreakevenMode = BreakevenMode.OFF
     breakeven_trigger_r: float = Field(default=1.0, gt=0)
@@ -472,6 +482,7 @@ POLICY_FIELDS: tuple[str, ...] = (
     "copy_pending",
     "pending_fallback",
     "tp_net_rr",
+    "rr_override",
     "breakeven_mode",
     "breakeven_trigger_r",
     "breakeven_book_percent",
