@@ -2321,10 +2321,11 @@ class Engine:
                     if not copy.guard_close:
                         note = GuardNote(act.title, "closed", act.why, act.rule_id)
                         self._guard_close(tid, copy.master_ticket, ActionKind.CLOSE, note)
-                for order in self._ledger.believed_orders(tid):
-                    if not order.guard_close:
-                        note = GuardNote(act.title, "cancelled", act.why, act.rule_id)
-                        self._guard_close(tid, order.master_ticket, ActionKind.CANCEL, note)
+                if act.pendings:
+                    for order in self._ledger.believed_orders(tid):
+                        if not order.guard_close:
+                            note = GuardNote(act.title, "cancelled", act.why, act.rule_id)
+                            self._guard_close(tid, order.master_ticket, ActionKind.CANCEL, note)
                 continue
             # Live, each copy's P/L is on the slave's snapshot by its slave ticket; a dry run
             # has no copies on the broker, so the master's trades stand in for them.

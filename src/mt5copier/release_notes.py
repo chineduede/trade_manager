@@ -18,6 +18,20 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.9",
+        "2026-12-14",
+        (
+            "A new guard for firms that forbid holding trades overnight or over"
+            " the weekend: Flat by the close. Pick the end of each day or the end"
+            " of the week, name the deadline in the broker's own server time —"
+            " read off its live ticks, never guessed — and some minutes before"
+            " it, every copy is closed and resting copies cancelled (or left, if"
+            " you say so), with no new trades taken while the window is open."
+            " Like the news guard it touches copies only, and the copier must be"
+            " running at the deadline to act.",
+        ),
+    ),
+    (
         "0.2.8",
         "2026-12-11",
         (
