@@ -18,6 +18,37 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.10",
+        "2026-12-15",
+        (
+            "The rotation period now counts calendar days, not 24-hour blocks."
+            " Day 1 is the activation day itself, each next day begins at local"
+            " midnight, and a 7-day bin activated Tuesday morning is due from"
+            " the first moment of the next Tuesday — open the app at 4 a.m. and"
+            " the handover is already advised (or, with auto handover on, already"
+            " under way at the next flat moment), never waiting for the minute"
+            " of last week's click. The Rotation period dialog was also rebuilt:"
+            " the length reads as the sentence it is, and the handover is a"
+            " proper two-way choice — you click, or it hands over by itself.",
+            "An account that has never taken a trade now has an idle clock. The"
+            " firm's inactivity timer starts when the account is bought, so the"
+            " copier counts from when it first saw the account instead of showing"
+            " nothing and ranking it least idle: badges and the Rotation page say"
+            " “no fill yet” with the day count, the who-trades-next ordering"
+            " weighs it, and the startup inactivity warning includes it. This"
+            " also fixes accounts whose last trade is older than the terminal's"
+            " ~30-day history — they read “no fill yet” rather than blank.",
+            "The Settings page uses its room: the symbol catalog spreads its"
+            " class lists across the full width instead of one narrow column,"
+            " and the page has one Save — it saves the copier settings and, when"
+            " you edited it, the shared symbol catalog together, instead of two"
+            " stacked Revert/Save rows asking which is which.",
+            "The sidebar can be folded to an icon rail with the chevron at its"
+            " foot — the icons keep their names as tooltips — and the choice is"
+            " remembered.",
+        ),
+    ),
+    (
         "0.2.9",
         "2026-12-14",
         (

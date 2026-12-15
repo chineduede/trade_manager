@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from . import binner, ownership, role_actions
-from .bins import WAKE_GRACE_S, BinsDoc, BinStore
+from .bins import WAKE_GRACE_S, BinsDoc, BinStore, period_up
 from .breakeven import (
     breakeven_level,
     buffer_distance,
@@ -58,7 +58,7 @@ from .ctrader.worker import run_ctrader_worker
 from .day_book import DayBook, MasterEvent, Outcome, SlaveOutcome
 from .discovery import discover_terminals
 from .guards import NO_VERDICT, GuardBook, GuardReport, GuardsDoc, Verdict
-from .guards.book import CloseAct, NewsAct, last_fills
+from .guards.book import CloseAct, NewsAct, idle_clocks
 from .history import ORPHANED, GuardAction, HistoryStore, Step, Trade, step_for
 from .logging_setup import get_logger
 from .news import NewsCalendar
@@ -2632,7 +2632,10 @@ class Engine:
         (ignorance is not flatness; a dormant terminal's book is flat by construction),
         a bin with sleeping terminals is woken first and flips live the two-phase way,
         and a *stopped* wheel is never resumed: the breaker's cooldown-and-confirm
-        stays a person's deliberate act. Until the gates pass, nothing happens and
+        stays a person's deliberate act. The period itself is counted in local
+        calendar days (:func:`~mt5copier.bins.period_up`), so a 7-day bin activated
+        Tuesday morning is due from the next Tuesday's first tick of the clock, not
+        from the hour of the click. Until the gates pass, nothing happens and
         nothing nags -- the next tick simply looks again, which is what "at a flat
         moment" means. Returns whether a handover or wake was begun. Caller holds the
         lock."""
@@ -2640,7 +2643,7 @@ class Engine:
         if not doc.auto_handover or rot.active is None or rot.retired or rot.waking is not None:
             return False
         now = time.time()
-        if rot.activated_at is None or now - rot.activated_at < doc.period_days * 86400.0:
+        if rot.activated_at is None or not period_up(rot.activated_at, doc.period_days, now):
             return False
         accounts: dict[str, str] = {}
         for cfg in self._cfg.slaves:
@@ -2699,14 +2702,15 @@ class Engine:
     def _most_idle_bin(self, doc: BinsDoc, now: float) -> str | None:
         """Who trades next: the Rotation banner's own answer, from the same ordering
         -- most idle resting bin first, idleness being days since the account's last
-        recorded fill. The ordering weighs nothing else, so the stand-in facts carry
-        only that. Caller holds the lock."""
-        fills = last_fills()
+        recorded fill, or since first sight for an account that has never filled (its
+        firm's inactivity clock runs all the same). The ordering weighs nothing else,
+        so the stand-in facts carry only that. Caller holds the lock."""
+        clocks = idle_clocks()
         facts: dict[str, binner.AccountFacts] = {}
         for b in doc.bins.values():
             for key in b.members:
-                ts = fills.get(key)
-                days = max(0, int((now - ts) // 86400.0)) if ts is not None else None
+                held = clocks.get(key)
+                days = max(0, int((now - held[0]) // 86400.0)) if held is not None else None
                 facts[key] = binner.AccountFacts(
                     key=key, firm="", stage=1, value=0.0, days_idle=days
                 )

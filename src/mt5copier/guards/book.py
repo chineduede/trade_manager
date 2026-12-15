@@ -239,8 +239,9 @@ class _Recall:
 def last_fills(db: SharedDb | None = None) -> dict[str, float]:
     """Every account's newest fill moment, read straight from the shared store -- fresh
     across profiles, since whichever profile placed the trade saved it the moment the
-    broker answered. For readouts (the days-idle badges); recording goes through the book.
-    """
+    broker answered. The strict reading: real fills only. The idle badges and the
+    rotation's ordering read :func:`idle_clocks`, which adds the first-sight fallback
+    for accounts that have never filled. Recording goes through the book."""
     db = db if db is not None else shared_db.get()
     try:
         rows = db.load("guard_state")
@@ -257,6 +258,36 @@ def last_fills(db: SharedDb | None = None) -> dict[str, float]:
         ts = held.get("ts")
         if isinstance(ts, int | float):
             out[key] = float(ts)
+    return out
+
+
+def idle_clocks(db: SharedDb | None = None) -> dict[str, tuple[float, bool]]:
+    """Every account's idle anchor: ``(moment, filled)`` -- the newest fill when one is
+    on record (``True``), else the moment the copier first watched the account
+    (``False``). A just-bought account that has never traded is *idle since it arrived*,
+    not unknowable: the firm's inactivity timer started at purchase, so the rotation's
+    ordering and the idle badges count it from first sight instead of ranking it as the
+    least idle account in the fleet. Readout only; recording goes through the book."""
+    db = db if db is not None else shared_db.get()
+    try:
+        rows = db.load("guard_state")
+    except sqlite3.Error:
+        log.exception("could not read the idle clocks; showing none")
+        return {}
+    out: dict[str, tuple[float, bool]] = {}
+    for key, row in rows.items():
+        if not isinstance(row, dict):
+            continue
+        held = row.get("last_fill")
+        if not isinstance(held, dict):
+            continue
+        ts = held.get("ts")
+        if isinstance(ts, int | float):
+            out[key] = (float(ts), True)
+            continue
+        first = held.get("first")
+        if isinstance(first, int | float):
+            out[key] = (float(first), False)
     return out
 
 
@@ -417,7 +448,9 @@ class GuardBook:
         if not pending:
             # A market order the broker confirmed is a fill; a pending that rests is not.
             # Merged, not replaced: the row also carries the daily history-check stamp.
-            self._last_fill[key] = {**(self._last_fill.get(key) or {}), "ts": now}
+            held = {**(self._last_fill.get(key) or {}), "ts": now}
+            held.setdefault("first", now)
+            self._last_fill[key] = held
         self._dirty.add(key)
         self._save()
 
@@ -443,7 +476,9 @@ class GuardBook:
             entry["pending"] = pending - 1
         market = entry.get("market")
         entry["market"] = (market if isinstance(market, int) else 0) + 1
-        self._last_fill[key] = {**(self._last_fill.get(key) or {}), "ts": now}
+        held = {**(self._last_fill.get(key) or {}), "ts": now}
+        held.setdefault("first", now)
+        self._last_fill[key] = held
         self._dirty.add(key)
         self._save()
 
@@ -454,6 +489,12 @@ class GuardBook:
         before this copier ran -- but it only ever moves the clock *forward* (less idle),
         and only with evidence: None (nothing found in the window) just stamps the check,
         so the stored reading stands and is never mistaken for thirty quiet days.
+
+        The stamp also fixes ``first``, once: the moment the copier first watched this
+        account. An account that has never filled still has an idle clock -- the firm's
+        inactivity timer started when it was bought, and first-watched is the closest
+        honest stand-in -- so :func:`idle_clocks` can count from it instead of showing
+        nothing.
         """
         if key is None:
             return
@@ -465,6 +506,7 @@ class GuardBook:
         ):
             entry["ts"] = last_trade_at
         entry["hist"] = now
+        entry.setdefault("first", now)
         self._last_fill[key] = entry
         self._dirty.add(key)
         self._save()

@@ -41,6 +41,7 @@
       <span class="sidebar-space"></span>
       <a href="#" class="nav-item" data-page="help" data-tip="Help — F1"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg><span class="nav-label">Help</span></a>
       <span class="sidebar-note">profiles are separate windows</span>
+      <button type="button" id="side-toggle" class="nav-item" data-tip="Collapse the sidebar" aria-pressed="false"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="11 17 6 12 11 7"></polyline><polyline points="18 17 13 12 18 7"></polyline></svg><span class="nav-label">Collapse</span></button>
     </nav>
 
     <main id="main">
@@ -564,10 +565,10 @@
           </div>
         </section>
 
-        <section aria-label="Symbol catalog" class="panel cfg-card">
+        <section aria-label="Symbol catalog" class="panel cfg-card cfg-wide">
           <div class="panel-head">
             <h2>Symbol catalog</h2>
-            <span class="muted small">which asset class each symbol is, for guard rules like Max lots by asset class — shared by every profile</span>
+            <span class="muted small">which asset class each symbol is, for guard rules like Max lots by asset class — shared by every profile, and saved by the Save below with everything else</span>
           </div>
           <div class="field">
             <label for="cat-currencies" class="flabel">Currencies</label>
@@ -575,37 +576,36 @@
             <span class="field-note muted">three-letter codes, separated by spaces or commas · any pair of two known currencies reads as forex, crosses included</span>
             <span class="field-note red" id="cat-err-currencies"></span>
           </div>
-          <div class="field">
-            <label for="cat-indices" class="flabel">Indices</label>
-            <textarea id="cat-indices" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
-            <span class="field-note red" id="cat-err-indices"></span>
-          </div>
-          <div class="field">
-            <label for="cat-metals" class="flabel">Metals</label>
-            <textarea id="cat-metals" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
-            <span class="field-note red" id="cat-err-metals"></span>
-          </div>
-          <div class="field">
-            <label for="cat-energies" class="flabel">Energies</label>
-            <textarea id="cat-energies" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
-            <span class="field-note red" id="cat-err-energies"></span>
-          </div>
-          <div class="field">
-            <label for="cat-crypto" class="flabel">Crypto</label>
-            <textarea id="cat-crypto" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
-            <span class="field-note red" id="cat-err-crypto"></span>
-          </div>
-          <div class="field">
-            <label for="cat-stocks" class="flabel">Stocks</label>
-            <textarea id="cat-stocks" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
-            <span class="field-note red" id="cat-err-stocks"></span>
+          <div class="cat-grid">
+            <div class="field">
+              <label for="cat-indices" class="flabel">Indices</label>
+              <textarea id="cat-indices" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
+              <span class="field-note red" id="cat-err-indices"></span>
+            </div>
+            <div class="field">
+              <label for="cat-metals" class="flabel">Metals</label>
+              <textarea id="cat-metals" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
+              <span class="field-note red" id="cat-err-metals"></span>
+            </div>
+            <div class="field">
+              <label for="cat-energies" class="flabel">Energies</label>
+              <textarea id="cat-energies" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
+              <span class="field-note red" id="cat-err-energies"></span>
+            </div>
+            <div class="field">
+              <label for="cat-crypto" class="flabel">Crypto</label>
+              <textarea id="cat-crypto" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
+              <span class="field-note red" id="cat-err-crypto"></span>
+            </div>
+            <div class="field">
+              <label for="cat-stocks" class="flabel">Stocks</label>
+              <textarea id="cat-stocks" class="cat-list" rows="2" spellcheck="false" autocomplete="off"></textarea>
+              <span class="field-note red" id="cat-err-stocks"></span>
+            </div>
           </div>
           <span class="field-note muted">base names, as the master writes them without broker decoration · a symbol in no list counts as “everything else” · every guard note names the class it chose, so a misfiled symbol shows itself</span>
           <div id="cat-foot">
             <button type="button" id="cat-back" class="linklike" hidden></button>
-            <span class="toolbar-space"></span>
-            <button type="button" id="cat-revert" class="plain-btn">Revert</button>
-            <button type="button" id="cat-save" class="primary-btn">Save catalog</button>
           </div>
         </section>
 
@@ -1143,7 +1143,7 @@
           <dt>Prop accounts</dt><dd>declared per account, on its own Account tab: slide “Prop account” on and enter the company, phase, fee and — when the firm closed an old login and issued this one — the login it carries on from, which copies that login's guard rules and initial balance over once. Rules are each account's own from there. The Prop accounts page is the read-only roll-up by company, lineage trailing each row.</dd>
           <dt>News</dt><dd>the week's Forex Factory releases, and what the news rule will do about each one — close or breakeven copies minutes before the release, if the rule is on.</dd>
           <dt>History</dt><dd>one card per copied trade with every step under it: placed, filled, changed, closed, and anything a guard did along the way. Money stays in the terminal — no P/L here, on purpose.</dd>
-          <dt>Settings</dt><dd>the copier's own switches, for every terminal: what the profile is, dry run or live, connection timings. A save lands whole or not at all. The timings are the machine's and shared by every profile; the rest is the profile's own. The symbol catalog — which asset class each symbol is, for guard rules that care — also lives here, shared by every profile.</dd>
+          <dt>Settings</dt><dd>the copier's own switches, for every terminal: what the profile is, dry run or live, connection timings. A save lands whole or not at all. The timings are the machine's and shared by every profile; the rest is the profile's own. The symbol catalog — which asset class each symbol is, for guard rules that care — also lives here, shared by every profile; the page's one Save button saves it along with everything else that changed.</dd>
         </dl>
       </section>
 
