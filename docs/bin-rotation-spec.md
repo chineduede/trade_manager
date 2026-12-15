@@ -22,7 +22,11 @@ own accounts (user confirmed).
   owned by one profile (ownership model), so cohort-profiles would need duplicate master
   installs or weekly Take-ownership rituals.
 - A **bin** is a set of slave accounts traded as one unit with one risk posture.
-- A **period** is one bin's active stretch (default: 1 week; 10 days also fine).
+- A **period** is one bin's active stretch (default: 1 week; 10 days also fine). It is
+  counted in **local calendar days**, not 24-hour blocks: day 1 is the activation day
+  itself, each next day begins at local midnight, so a 7-day bin activated Tuesday
+  morning is due from the first moment of the next Tuesday — never "at the minute of
+  last week's click" (decided 2026-12-15).
 - Handover happens at a **flat boundary**: first moment after day N when the active bin has
   no open copies. Disabling a slave orphans its open copies (standing orphaning rule), so
   never rotate over an open book.
@@ -108,6 +112,13 @@ assert for every account: days_idle + (queue_wait × period) < 25, else flag lou
 ```
 
 A hot inactivity clock is fixed by **reordering the rotation**, never by rebinning.
+
+`days_idle` counts from the last recorded fill — or, for an account that has **never
+filled**, from when the copier first watched it (`first` in the guard state's
+`last_fill` row, stamped once at the first history fold). The firm's inactivity timer
+starts at purchase, so a just-bought account is idle from arrival, not unknowable:
+badges say "no fill yet · Nd", the ordering weighs it, and the startup warning includes
+it (decided 2026-12-15).
 
 ## 6. Rebinning triggers
 

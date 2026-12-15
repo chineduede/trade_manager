@@ -12,7 +12,7 @@ from pathlib import Path
 from test_guards import KEY, NOW, book_with
 
 from mt5copier import shared_db
-from mt5copier.guards.book import last_fills
+from mt5copier.guards.book import idle_clocks, last_fills
 from mt5copier.shared_db import SharedDb
 
 
@@ -75,3 +75,30 @@ def test_a_fill_never_rolls_back_a_history_reading(tmp_path: Path) -> None:
     b.record_fill(KEY, now=NOW)
     assert last_fills(b._db) == {KEY: NOW}
     assert not b.history_due(KEY, now=NOW + 3600), "the fill keeps the check stamp"
+
+
+def test_a_never_filled_account_is_idle_since_first_sight(tmp_path: Path) -> None:
+    """A just-bought account that has not traded still has an idle clock -- the firm's
+    inactivity timer started at purchase -- so the first quiet history reading anchors
+    it at first-watched rather than leaving it blank (and ranked least idle)."""
+    b = book_with(tmp=tmp_path)
+    b.note_history(KEY, None, now=NOW)
+    assert last_fills(b._db) == {}, "no fill is still no fill"
+    assert idle_clocks(b._db) == {KEY: (NOW, False)}, "but the clock runs from first sight"
+    b.note_history(KEY, None, now=NOW + 5 * 86400)
+    assert idle_clocks(b._db) == {KEY: (NOW, False)}, "first sight is fixed, not re-stamped"
+
+
+def test_a_real_fill_takes_over_the_idle_clock(tmp_path: Path) -> None:
+    b = book_with(tmp=tmp_path)
+    b.note_history(KEY, None, now=NOW)
+    b.record_fill(KEY, now=NOW + 86400)
+    assert idle_clocks(b._db) == {KEY: (NOW + 86400, True)}
+
+
+def test_junk_idle_rows_read_as_no_clock(tmp_path: Path) -> None:
+    db = SharedDb(tmp_path / "state.db")
+    with db.change(shared_db.GUARD_STATE):
+        db.put("guard_state", "1@a", {"last_fill": {"ts": "yesterday", "first": "monday"}})
+        db.put("guard_state", "2@b", {"last_fill": "noon"})
+    assert idle_clocks(db) == {}

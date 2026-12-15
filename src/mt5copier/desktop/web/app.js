@@ -2428,7 +2428,10 @@ function terminalCard(c, live) {
   var head = cardHead(c, dotTone);
   // The inactivity clock speaks up only once it is worth hearing (3 weeks without a
   // fill); a quietly resting account stays a quiet card.
-  if (c.idleTier) head.appendChild(pill('IDLE ' + c.idleDays + 'D', c.idleTier));
+  if (c.idleTier) {
+    head.appendChild(pill(
+      (c.idleFill === false ? 'NO FILL ' : 'IDLE ') + c.idleDays + 'D', c.idleTier));
+  }
   // Why this slave takes no new trades, said where its trades would show: its bin is
   // waiting for its turn on the Rotation page.
   if (c.resting) head.appendChild(pill('RESTING', 'blue'));
@@ -4500,11 +4503,16 @@ function propRow(r) {
   }
   if (r.idleDays !== null && r.idleDays !== undefined) {
     if (r.idleTier) {
-      row.appendChild(pill('IDLE ' + r.idleDays + 'D', r.idleTier));
+      row.appendChild(pill(
+        (r.idleFill === false ? 'NO FILL ' : 'IDLE ') + r.idleDays + 'D', r.idleTier));
     } else {
       var ago = document.createElement('span');
       ago.className = 'muted small';
-      ago.textContent = r.idleDays === 0 ? 'traded today' : 'last fill ' + r.idleDays + 'd ago';
+      // An account that has never filled still has a clock — the firm's inactivity
+      // timer started at purchase — counted from when the copier first saw it.
+      ago.textContent = r.idleFill === false
+        ? (r.idleDays === 0 ? 'no fill yet' : 'no fill yet · ' + r.idleDays + 'd')
+        : (r.idleDays === 0 ? 'traded today' : 'last fill ' + r.idleDays + 'd ago');
       row.appendChild(ago);
     }
   }
@@ -4688,11 +4696,14 @@ function binCard(b, rot) {
     }
     row.appendChild(book);
     if (m.idleTier) {
-      row.appendChild(pill('IDLE ' + m.idleDays + 'D', m.idleTier));
+      row.appendChild(pill(
+        (m.idleFill === false ? 'NO FILL ' : 'IDLE ') + m.idleDays + 'D', m.idleTier));
     } else if (m.idleDays !== null && m.idleDays !== undefined) {
       var ago = document.createElement('span');
       ago.className = 'muted small';
-      ago.textContent = m.idleDays === 0 ? 'traded today' : 'last fill ' + m.idleDays + 'd ago';
+      ago.textContent = m.idleFill === false
+        ? (m.idleDays === 0 ? 'no fill yet' : 'no fill yet · ' + m.idleDays + 'd')
+        : (m.idleDays === 0 ? 'traded today' : 'last fill ' + m.idleDays + 'd ago');
       row.appendChild(ago);
     }
     var gap = document.createElement('span');
@@ -5150,44 +5161,87 @@ function binsBreakersFlow() {
 function binsPeriodFlow() {
   var rot = BN.live ? BN.live.rotation : null;
   var body = document.createElement('div');
-  var note = document.createElement('p');
-  note.className = 'muted';
-  note.textContent = 'How long one bin stays live. 3 to 30 days — with weekly bins, up to '
-    + '4 bins keep every account inside a ~21-day idle gap. When the period is up, the page '
-    + 'advises and the handover is your click — unless you hand the move itself over too.';
-  body.appendChild(note);
-  var field = document.createElement('div');
-  field.className = 'field';
-  var label = document.createElement('label');
-  label.className = 'flabel';
-  label.setAttribute('for', 'bn-period');
-  label.textContent = 'Days';
+  body.className = 'period-form';
+
+  // The length, as the sentence it is: "one bin stays live for [7] days".
+  var row = document.createElement('div');
+  row.className = 'period-row';
+  var lead = document.createElement('label');
+  lead.className = 'period-say';
+  lead.setAttribute('for', 'bn-period');
+  lead.textContent = 'One bin stays live for';
   var input = document.createElement('input');
   input.id = 'bn-period';
+  input.className = 'mono';
+  input.inputMode = 'numeric';
   input.autocomplete = 'off';
   input.value = rot ? String(rot.periodDays) : '7';
-  field.appendChild(label);
-  field.appendChild(input);
-  body.appendChild(field);
-  var tickWrap = document.createElement('div');
-  tickWrap.className = 'tick-wrap';
-  var auto = document.createElement('input');
-  auto.type = 'checkbox';
-  auto.id = 'bn-auto';
-  auto.checked = rot ? !!rot.auto : false;
-  var autoLabel = document.createElement('label');
-  autoLabel.className = 'flabel';
-  autoLabel.setAttribute('for', 'bn-auto');
-  autoLabel.textContent = 'hand over by itself when the period is up — to the most idle '
-    + 'bin, at the outgoing bin’s next flat moment (a stopped wheel still waits for you)';
-  tickWrap.appendChild(auto);
-  tickWrap.appendChild(autoLabel);
-  body.appendChild(tickWrap);
+  var tail = document.createElement('span');
+  tail.className = 'period-say';
+  tail.textContent = 'days';
+  row.appendChild(lead);
+  row.appendChild(input);
+  row.appendChild(tail);
+  body.appendChild(row);
+  var note = document.createElement('span');
+  note.className = 'field-note muted';
+  note.textContent = '3 to 30 · counted in local days — a 7-day period begun on a Tuesday '
+    + 'is up the next Tuesday from midnight, whatever the hour of the click · with weekly '
+    + 'bins, up to 4 bins keep every account inside a ~21-day idle gap';
+  body.appendChild(note);
+
+  var hr = document.createElement('div');
+  hr.className = 'hairline';
+  body.appendChild(hr);
+
+  // The handover itself: a real two-way choice, not a tick hiding in the corner.
+  var segLabel = document.createElement('span');
+  segLabel.className = 'flabel';
+  segLabel.textContent = 'When the period is up';
+  body.appendChild(segLabel);
+  var seg = document.createElement('div');
+  seg.className = 'seg-row seg-stack period-seg';
+  seg.setAttribute('role', 'group');
+  seg.setAttribute('aria-label', 'When the period is up');
+  function opt(title, sub) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    var t = document.createElement('span');
+    t.className = 'period-opt-title';
+    t.textContent = title;
+    var s = document.createElement('span');
+    s.className = 'period-opt-sub';
+    s.textContent = sub;
+    b.appendChild(t);
+    b.appendChild(s);
+    b.addEventListener('click', function () {
+      seg.querySelectorAll('button').forEach(function (x) {
+        x.setAttribute('aria-pressed', String(x === b));
+      });
+    });
+    seg.appendChild(b);
+    return b;
+  }
+  var manual = opt('The page advises — the handover is your click',
+    'the banner names the most idle bin and waits for your hand');
+  var autoB = opt('Hands over by itself',
+    'to the most idle bin, at the outgoing bin’s next flat moment');
+  manual.setAttribute('aria-pressed', String(!(rot && rot.auto)));
+  autoB.setAttribute('aria-pressed', String(!!(rot && rot.auto)));
+  body.appendChild(seg);
+  var note2 = document.createElement('span');
+  note2.className = 'field-note muted';
+  note2.textContent = 'a stopped wheel is never resumed by itself — after the circuit '
+    + 'breaker, the restart stays your deliberate click';
+  body.appendChild(note2);
+
   showModal({
     title: 'Rotation period',
     body: body,
     confirm: 'Save the period',
-    onConfirm: function () { bact(api().bins_period(input.value, auto.checked)); }
+    onConfirm: function () {
+      bact(api().bins_period(input.value, autoB.getAttribute('aria-pressed') === 'true'));
+    }
   });
   input.focus();
   input.select();
@@ -5889,15 +5943,24 @@ function renderSettings() {
   var serverKey = JSON.stringify([live.values, live.profileMode]);
   if (refillDue(C, cfgDirty, serverKey)) cfgFill(live);
 
-  $('cfg-save').textContent = C.saving ? 'Saving…' : 'Save';
-  $('cfg-save').disabled = C.saving;
-  $('cfg-revert').disabled = C.saving;
+  renderSaveButtons();
+}
+
+function renderSaveButtons() {
+  // One Save for the page — the profile's settings and the shared catalog both land
+  // from it — so it reads busy while either store is mid-save.
+  var busy = C.saving || CAT.saving;
+  $('cfg-save').textContent = busy ? 'Saving…' : 'Save';
+  $('cfg-save').disabled = busy;
+  $('cfg-revert').disabled = busy;
 }
 
 // --- the symbol catalog card ------------------------------------------------------------
-// Its own save, apart from the copier's whole-or-nothing form: the catalog is shared by
-// every profile, so it lands whole on its own button and never rides along with a profile's
-// settings. The same refill rule as the form above: never onto typing.
+// Its own save *call*, apart from the copier's whole-or-nothing form: the catalog is
+// shared by every profile, so it lands whole on its own bridge call. The page's one Save
+// button drives both stores — each save stands alone, and the changes line under the
+// button says when the catalog rides along. The same refill rule as the form above:
+// never onto typing.
 var CAT = { live: null, base: null, serverKey: '', saving: false };
 var CAT_CLASSES = ['indices', 'metals', 'energies', 'crypto', 'stocks'];
 
@@ -5950,9 +6013,7 @@ var pollCatalog = registerPoll('settings', 2000, function () {
 });
 
 function renderCatButtons() {
-  $('cat-save').textContent = CAT.saving ? 'Saving…' : 'Save catalog';
-  $('cat-save').disabled = CAT.saving;
-  $('cat-revert').disabled = CAT.saving;
+  renderSaveButtons();
 }
 
 function catSaveFlow() {
@@ -5984,6 +6045,7 @@ function cfgChanged() {
           ? 'this profile becomes direct trading'
           : 'this profile goes back to copying a master');
       }
+      if (catDirty()) parts.push('the symbol catalog saves too — shared by every profile');
       if (r.goesLive) parts.push('going live asks you to type LIVE');
       $('cfg-changes').textContent = parts.join(' · ');
     });
@@ -6028,9 +6090,21 @@ function cfgGoLiveModal(r) {
   });
 }
 
+function saveAllFlow() {
+  // One click saves the page. Two stores sit on it — the profile's settings and the
+  // machine-wide symbol catalog — and each lands whole on its own call; the catalog's
+  // goes out only when its fields hold edits, so a plain settings save never touches
+  // what every other profile shares.
+  var cat = catDirty();
+  if (cat) catSaveFlow();
+  if (!cat || cfgDirty()) saveSettingsFlow();
+}
+
 function revertSettingsFlow() {
-  if (!C.live || C.saving) return;
-  cfgFill(C.live);
+  if (C.saving || CAT.saving) return;
+  if (!C.live && !CAT.live) return;
+  if (C.live) cfgFill(C.live);
+  if (CAT.live) catFill(CAT.live);
   toast('Put back as saved.', '');
 }
 
@@ -7635,6 +7709,24 @@ function wire() {
     });
   });
 
+  // The sidebar folds to an icon rail and back on its chevron; each page keeps its
+  // data-tip, so the icons still say their names. Remembered per machine.
+  function sideApply(slim) {
+    document.body.classList.toggle('side-slim', slim);
+    var t = $('side-toggle');
+    t.setAttribute('aria-pressed', String(slim));
+    t.setAttribute('data-tip', slim ? 'Expand the sidebar' : 'Collapse the sidebar');
+    t.setAttribute('aria-label', slim ? 'Expand the sidebar' : 'Collapse the sidebar');
+  }
+  $('side-toggle').addEventListener('click', function () {
+    var slim = !document.body.classList.contains('side-slim');
+    sideApply(slim);
+    try { localStorage.setItem('dt-side-slim', slim ? '1' : '0'); } catch (e) { /* fine */ }
+  });
+  try {
+    if (localStorage.getItem('dt-side-slim') === '1') sideApply(true);
+  } catch (e) { /* the default, open, is fine */ }
+
   // --- terminals page ---
   $('ctrader-btn').addEventListener('click', ctraderLoginFlow);
   $('hidden-btn').addEventListener('click', function (ev) {
@@ -7848,9 +7940,7 @@ function wire() {
       cfgChanged();
     });
   });
-  $('cfg-save').addEventListener('click', function () { saveSettingsFlow(); });
-  $('cat-save').addEventListener('click', function () { catSaveFlow(); });
-  $('cat-revert').addEventListener('click', function () { if (CAT.live) catFill(CAT.live); });
+  $('cfg-save').addEventListener('click', function () { saveAllFlow(); });
   $('cat-back').addEventListener('click', function () {
     var r = RET;
     if (!r) return;
@@ -7862,6 +7952,7 @@ function wire() {
     $('cat-' + c).addEventListener('input', function () {
       catShowErrors({});
       catGrow(this);
+      cfgChanged(); // the changes line under Save says the catalog rides along
     });
   });
   $('cfg-revert').addEventListener('click', revertSettingsFlow);

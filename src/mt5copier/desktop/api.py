@@ -18,7 +18,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from math import ceil
 from typing import TYPE_CHECKING, Any
 
 from .. import (
@@ -324,10 +323,11 @@ class DesktopApi:
         bumps it, and every window's next poll adopts the account's new settings -- one
         memory for the machine, never a per-profile copy."""
         self._fills_stamp: int | None = None
-        self._last_fills: dict[str, float] = {}
-        """Each account's newest fill moment (the guard state's ``last_fill`` section),
-        re-read when any profile saves guard state: what the days-idle badges and the
-        startup inactivity warning count from."""
+        self._idle_clocks: dict[str, tuple[float, bool]] = {}
+        """Each account's idle anchor (the guard state's ``last_fill`` section): the
+        newest fill and True, or first-watched and False for an account that has never
+        filled. Re-read when any profile saves guard state: what the days-idle badges
+        and the startup inactivity warning count from."""
         self._idle_from: float | None = None
         """When the first state poll ran: the startup inactivity warning rides the poll
         for its first two minutes, then the badges alone carry the story."""
@@ -400,20 +400,23 @@ class DesktopApi:
         if stamp == self._fills_stamp:
             return
         self._fills_stamp = stamp
-        self._last_fills = guards_book.last_fills()
+        self._idle_clocks = guards_book.idle_clocks()
 
-    def _idle_of(self, key: str | None, now: float) -> tuple[int | None, str]:
-        """How many whole days since a trade filled on this account, and the tier the
-        badge earns for it: '' while quiet, 'yellow' from IDLE_AMBER_DAYS, 'red' from
-        IDLE_RED_DAYS. An account never seen filling has no clock to show."""
+    def _idle_of(self, key: str | None, now: float) -> tuple[int | None, str, bool]:
+        """How many whole days this account has sat idle, the tier the badge earns for
+        it ('' while quiet, 'yellow' from IDLE_AMBER_DAYS, 'red' from IDLE_RED_DAYS),
+        and whether the clock counts from a real fill (False: never filled, counting
+        from first sight -- the firm's timer started at purchase, so the badge must
+        not stay blank). An account the copier has never watched has no clock."""
         if key is None:
-            return None, ""
-        ts = self._last_fills.get(key)
-        if ts is None:
-            return None, ""
-        days = max(0, int((now - ts) // 86400.0))
+            return None, "", True
+        held = self._idle_clocks.get(key)
+        if held is None:
+            return None, "", True
+        anchor, filled = held
+        days = max(0, int((now - anchor) // 86400.0))
         tier = "red" if days >= IDLE_RED_DAYS else "yellow" if days >= IDLE_AMBER_DAYS else ""
-        return days, tier
+        return days, tier, filled
 
     def _idle_events(self, now: float) -> list[dict[str, Any]]:
         """A once-per-start warning for accounts drifting toward a 30-day inactivity
@@ -426,10 +429,12 @@ class DesktopApi:
             return []
         self._refresh_last_fills()
         said: list[str] = []
-        for key, ts in sorted(self._last_fills.items()):
-            days = int((now - ts) // 86400.0)
+        for key, (anchor, filled) in sorted(self._idle_clocks.items()):
+            days = int((now - anchor) // 86400.0)
             if days >= IDLE_WARN_DAYS:
-                said.append(f"{self._account_name(key)} ({days}d)")
+                said.append(
+                    f"{self._account_name(key)} ({days}d{'' if filled else ', no fill yet'})"
+                )
         if not said:
             return []
         count = len(said)
@@ -1017,7 +1022,7 @@ class DesktopApi:
         # Whether the owning profile's window is open decides what the card may offer:
         # open means the change is made there, closed means Take ownership is the door.
         owner_open = owned_by is not None and profiles_mod.is_running(owned_by)
-        idle_days, idle_tier = self._idle_of(key, time.time())
+        idle_days, idle_tier, idle_fill = self._idle_of(key, time.time())
         return {
             "tid": tid,
             "name": info.label,
@@ -1063,6 +1068,7 @@ class DesktopApi:
             "marginTier": margin_tier,
             "idleDays": idle_days,
             "idleTier": idle_tier,
+            "idleFill": idle_fill,
             "resting": self._bin_store.current().resting(key),
         }
 
@@ -1155,9 +1161,12 @@ class DesktopApi:
             days_left: int | None = None
             due = False
             if rot.activated_at is not None:
-                gone = (now - rot.activated_at) / 86400.0
-                days_left = max(0, ceil(doc.period_days - gone))
-                due = gone >= doc.period_days
+                # The period ticks by local calendar day, like the firms' inactivity
+                # clocks: day 1 is the activation day, and "due" begins at midnight
+                # after the period's last day, whatever hour the click was.
+                day_now = bins_mod.period_day(rot.activated_at, now)
+                days_left = max(0, doc.period_days - day_now + 1)
+                due = bins_mod.period_up(rot.activated_at, doc.period_days, now)
             # When the period is up, the panel also says what to do about it: the
             # next bin by the banner's own ordering, so the advice here and the
             # Rotation page never disagree. Computed only while due -- the facts
@@ -2551,7 +2560,7 @@ class DesktopApi:
                 g["atRisk"] += f.fee_paid * binner.stage_mult(phase)
                 g["fees"] += 1
             view = self._view_of_account(key)
-            idle_days, idle_tier = self._idle_of(key, now)
+            idle_days, idle_tier, idle_fill = self._idle_of(key, now)
             held = bins_doc.bin_of(key)
             lineage = [
                 {"login": past.split("@", 1)[0], "phase": doc.of(past).phase}
@@ -2565,6 +2574,7 @@ class DesktopApi:
                     "feePaid": f.fee_paid,
                     "idleDays": idle_days,
                     "idleTier": idle_tier,
+                    "idleFill": idle_fill,
                     "bin": held[1].name if held is not None else None,
                     "binLive": held is not None
                     and bins_doc.rotation.active == held[0]
@@ -2865,7 +2875,7 @@ class DesktopApi:
                         open_n = len(snap.open_positions) + len(snap.pending_orders or ())
                     elif snap.positions is not None:
                         open_n = snap.positions
-                idle_days, idle_tier = self._idle_of(key, now)
+                idle_days, idle_tier, idle_fill = self._idle_of(key, now)
                 if idle_days is not None:
                     max_idle = idle_days if max_idle is None else max(max_idle, idle_days)
                 if is_active and key in anchors and equity is not None and anchors[key] > 0:
@@ -2884,6 +2894,7 @@ class DesktopApi:
                         "open": open_n,
                         "idleDays": idle_days,
                         "idleTier": idle_tier,
+                        "idleFill": idle_fill,
                         "dormant": asleep,
                         "lastEquity": last[0] if last is not None else None,
                         "lastSeen": last[1] if last is not None else None,
@@ -2944,11 +2955,11 @@ class DesktopApi:
         due = (
             rot.active is not None
             and rot.activated_at is not None
-            and now - rot.activated_at >= doc.period_days * 86400.0
+            and bins_mod.period_up(rot.activated_at, doc.period_days, now)
         )
         day = None
         if rot.active is not None and rot.activated_at is not None:
-            day = int((now - rot.activated_at) // 86400.0) + 1
+            day = bins_mod.period_day(rot.activated_at, now)
         # The rebinner's advisory half, recomputed per poll (the fleet is small): who
         # trades next, and the day-25 assertion said per account.
         facts = self._bin_facts(doc, now)

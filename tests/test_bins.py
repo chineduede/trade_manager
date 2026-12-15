@@ -8,10 +8,32 @@ parse every shared store promises.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from mt5copier import shared_db
-from mt5copier.bins import BinStore
+from mt5copier.bins import BinStore, period_day, period_up
 
 A1, A2, A3 = "1001@Firm-A", "2002@Firm-B", "3003@Firm-C"
+
+
+def test_the_period_counts_local_days_not_hours() -> None:
+    """Day 1 is the activation day itself whatever the hour, each next day begins at
+    local midnight, and a 7-day period begun Tuesday morning is up from the first
+    moment of the next Tuesday -- 4 a.m. included, never 'at 09:25 sharp'."""
+    started = datetime(2026, 12, 8, 9, 25).timestamp()  # a Tuesday
+    assert period_day(started, datetime(2026, 12, 8, 23, 59).timestamp()) == 1
+    assert period_day(started, datetime(2026, 12, 9, 0, 0).timestamp()) == 2
+    assert period_day(started, datetime(2026, 12, 14, 23, 59).timestamp()) == 7
+    assert not period_up(started, 7, datetime(2026, 12, 14, 23, 59).timestamp())
+    early = datetime(2026, 12, 15, 4, 0).timestamp()
+    assert period_day(started, early) == 8
+    assert period_up(started, 7, early)
+
+
+def test_the_period_never_reads_backwards() -> None:
+    started = datetime(2026, 12, 8, 9, 0).timestamp()
+    assert period_day(started, started - 3600.0) == 1, "a skewed clock still shows day 1"
+    assert not period_up(started, 3, started - 86400.0)
 
 
 def store() -> BinStore:

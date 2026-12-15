@@ -22,6 +22,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import date
 
 from . import shared_db
 from .logging_setup import get_logger
@@ -53,6 +54,24 @@ COOLDOWN_MAX, COOLDOWN_DEFAULT = 7, 1
 """Days the next activation stays gated after a stop. The loss happened to the trader,
 not the bin: switching instantly would hand the same losing week a fresh set of
 accounts, so going early takes an explicit confirm."""
+
+
+def period_day(activated_at: float, now: float) -> int:
+    """Which day of the period this is, in local calendar days: day 1 is the activation
+    day itself, day 2 begins at the next local midnight. The period ticks by date, like
+    the firms' own inactivity clocks, so an activation made Tuesday morning and one made
+    Tuesday night are both on day 2 come Wednesday."""
+    gone = (date.fromtimestamp(now) - date.fromtimestamp(activated_at)).days
+    return max(0, gone) + 1
+
+
+def period_up(activated_at: float, period_days: int, now: float) -> bool:
+    """Whether the live bin has had its full count of days: the handover is due from the
+    first moment of the day *after* the period's last calendar day -- a 7-day period begun
+    any hour of a Tuesday is up from midnight the following Tuesday, never at the minute
+    of the click."""
+    return period_day(activated_at, now) > period_days
+
 
 _CONFIG = "config"
 _ROTATION = "rotation"

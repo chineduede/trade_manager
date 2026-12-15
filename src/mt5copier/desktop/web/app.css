@@ -145,6 +145,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .sidebar-space { flex: 1 1 auto; }
 .sidebar-note { padding: 10px 14px; color: var(--muted); font-size: 12px; }
 
+/* The sidebar folds to an icon rail on its own chevron — same look the narrow window
+   forces — and the choice is remembered per machine. */
+#side-toggle { border: 0; background: transparent; cursor: pointer; font: inherit; }
+#side-toggle svg { transition: transform 0.15s ease; }
+#side-toggle[aria-pressed="true"] svg { transform: rotate(180deg); }
+body.side-slim #sidebar { flex: 0 0 64px; padding: 14px 8px; }
+body.side-slim .nav-item { justify-content: center; padding: 0; gap: 0; }
+body.side-slim .nav-label { display: none; }
+body.side-slim .sidebar-note { display: none; }
+
 #main {
   flex: 1 1 auto; min-width: 0;
   padding: 26px 32px 40px 32px;
@@ -223,8 +233,8 @@ textarea.cat-list {
   width: 100%;
 }
 textarea.cat-list.cat-one { min-height: 44px; }
-#cat-foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-#cat-foot .plain-btn, #cat-foot .primary-btn { white-space: nowrap; flex: 0 0 auto; }
+#cat-foot { display: flex; align-items: center; gap: 10px; }
+#cat-foot:not(:has(#cat-back:not([hidden]))) { display: none; }
 #cat-back { flex: 1 1 auto; min-width: 0; text-align: left; }
 
 input.accent-blue { border-left: 3px solid var(--blue); }
@@ -1003,6 +1013,10 @@ body.dragging-terminals .zone-cue { display: inline-block; }
 }
 .cfg-card { min-width: 0; box-sizing: border-box; }
 .cfg-card input { font-size: 14px; }
+/* The symbol catalog holds six lists: it owns a full row and spreads them across it,
+   rather than sitting in one narrow column beside empty space. */
+.cfg-wide { grid-column: 1 / -1; }
+.cat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 20px; }
 .seg-row.seg-stack { grid-template-columns: 1fr; }
 .seg-row.seg-stack button { text-align: left; padding: 0 14px; }
 .cfg-err:empty { display: none; }
@@ -1016,6 +1030,7 @@ body.dragging-terminals .zone-cue { display: inline-block; }
 #cfg-changes:empty, #td-changes:empty, #td-m-changes:empty { display: none; }
 @media (max-width: 1360px) {
   #cfg-cards, .td-grid { grid-template-columns: 1fr; max-width: 720px; }
+  .cat-grid { grid-template-columns: 1fr; }
 }
 
 /* --- the terminal detail page ----------------------------------------------------------------
@@ -1119,6 +1134,21 @@ input[type="range"]:focus-visible { outline: 2px solid var(--blue); outline-offs
   border-radius: 8px; border: 1px solid var(--border);
   background: transparent; color: var(--fg); font-weight: 600;
 }
+
+/* The rotation period dialog: the length as the sentence it is, then the handover as a
+   real two-way choice instead of a tick hiding under the field. */
+#modal:has(.period-form) { width: 560px; }
+.period-form { display: flex; flex-direction: column; gap: 10px; }
+.period-row { display: flex; align-items: center; gap: 10px; }
+.period-say { font-size: 14.5px; font-weight: 600; color: var(--fg); }
+.period-row input { width: 84px; text-align: center; font-size: 16px; }
+.period-seg button {
+  height: auto; min-height: 58px; padding: 10px 14px;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+  gap: 3px; text-align: left;
+}
+.period-opt-title { font-weight: 700; font-size: 13.5px; }
+.period-opt-sub { font-size: 12px; font-weight: 500; opacity: 0.75; }
 
 /* --- the modify flow: one dialog whose screens swap in place ----------------------------- */
 #modal-body .flow { display: flex; flex-direction: column; gap: 12px; }
