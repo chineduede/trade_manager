@@ -22,6 +22,9 @@ var S = {
   metaSymbol: '',      // the symbol S.meta belongs to; stale meta must never price another
   priceFmtKey: '',     // the precision|minMove the chart's axis was last told to print
   dragging: null,      // 'sl' | 'tp' | 'entry' while a line is held, whichever mode owns it
+  sideHeld: null,      // the market ticket's side, decided when the stop last changed
+  sideStop: '',        // the stop field's text the held side was decided for
+  crossedSince: 0,     // when the price first sat past the held stop; 0 while it does not
   notice: '', noticeTone: '',
   mode: 'new',         // 'new' places orders; 'modify' takes the panel AND the chart for one trade
   modRow: null,        // the trade being modified, as its book row read at entry
@@ -430,7 +433,7 @@ function compute() {
   var stopIn = isFinite(stop) && stop > 0;
   var entryIn = num($('f-entry').value);
 
-  var side = null, entry = NaN;
+  var side = null, entry = NaN, crossed = false;
   if (stopIn) {
     if (isPending) {
       if (isFinite(entryIn) && entryIn > 0) {
@@ -439,8 +442,29 @@ function compute() {
         entry = entryIn;
       }
     } else if (q) {
-      if (stop < q.bid) { side = 'buy'; entry = q.ask; }
-      else if (stop > q.ask) { side = 'sell'; entry = q.bid; }
+      // The side falls out of the stop — but only when the stop is the person's own
+      // move. Re-deciding it on every tick made a stop parked near the price flip the
+      // whole ticket buy / sell / no-side at poll rate (the flicker-as-if-hanging bug:
+      // drag the stop across the entry, leave it by the price, and the breathing quote
+      // repaints the intent every 600 ms). So the side is decided when the stop text
+      // changes and held while it stands still; a market that then walks across the
+      // held stop is said in the notice, never by flipping the ticket.
+      var raw = stop < q.bid ? 'buy' : stop > q.ask ? 'sell' : null;
+      var stopNow = $('f-stop').value;
+      if (raw !== null && (S.sideStop !== stopNow || !S.sideHeld)) {
+        S.sideHeld = raw;
+        S.sideStop = stopNow;
+      }
+      side = S.sideStop === stopNow ? S.sideHeld : raw;
+      if (side === 'buy') entry = q.ask;
+      else if (side === 'sell') entry = q.bid;
+      // "The price crossed the stop" is itself a tick-by-tick fact, so said raw it
+      // would flap exactly like the side used to. It only counts once it has held
+      // for a moment; the all-clear is instant.
+      var rawCrossed = side === 'buy' ? stop >= q.bid : side === 'sell' ? stop <= q.ask : false;
+      if (!rawCrossed) S.crossedSince = 0;
+      else if (!S.crossedSince) S.crossedSince = Date.now();
+      crossed = !!S.crossedSince && Date.now() - S.crossedSince > 1500;
     }
   }
   var entryOk = isFinite(entry) && entry > 0 && side !== null;
@@ -456,7 +480,7 @@ function compute() {
     if (entryOk) tp = side === 'buy' ? entry + dist * rr : entry - dist * rr;
   }
   var tpOk = entryOk && isFinite(tp) && (side === 'buy' ? tp > entry : tp < entry);
-  var ok = entryOk && tpOk && isFinite(rr) && rr > 0;
+  var ok = entryOk && tpOk && isFinite(rr) && rr > 0 && !crossed;
 
   var halted = S.live && !S.live.copying;
   var problem = '';
@@ -471,12 +495,13 @@ function compute() {
   else if (isPending && parseExpiry($('f-expiry').value) === null) problem = 'The expiry did not read — use minutes, 45m, 2h or eod; blank rests it until cancelled.';
   else if (side === null) problem = isPending ? 'Stop equals the entry — move one of them.'
     : 'The stop sits inside the spread — nudge it to pick a side.';
+  else if (crossed) problem = 'The price has walked across the stop — move the stop; the side only changes when you do.';
   else if (!isFinite(rr) || rr <= 0) problem = 'Enter a risk : reward or a take profit.';
   else if (!tpOk) problem = side === 'buy' ? 'Take profit must be above the entry for a buy.'
     : 'Take profit must be below the entry for a sell.';
 
   return {
-    isPending: isPending, side: side, entry: entry, entryOk: entryOk,
+    isPending: isPending, side: side, entry: entry, entryOk: entryOk, crossed: crossed,
     dist: dist, rr: rr, tp: tp, ok: ok, problem: problem, halted: !!halted, stopIn: stopIn
   };
 }
@@ -494,7 +519,11 @@ function renderTicket() {
   $('quote-line').textContent = q ? 'bid ' + qf(q.bid) + ' · ask ' + qf(q.ask) : '';
 
   var note = $('side-note');
-  if (t.stopIn && t.side === 'buy') {
+  if (t.crossed) {
+    // The held side's geometry claim would be a lie right now; the notice says why.
+    note.textContent = '';
+    note.className = 'field-note';
+  } else if (t.stopIn && t.side === 'buy') {
     note.textContent = 'stop below the ' + (t.isPending ? 'entry' : 'price') + ' → buying';
     note.className = 'field-note blue';
   } else if (t.stopIn && t.side === 'sell') {
@@ -1881,6 +1910,9 @@ function symbolChanged(prev) {
   // so rr speaks for the target again — otherwise the ticket keeps deferring to a blank
   // TP field and the target line never comes back on the new symbol.
   S.lastTouched = 'rr';
+  S.sideHeld = null;   // the old symbol's side must not outlive its stop
+  S.sideStop = '';
+  S.crossedSince = 0;
   S.candlesKey = '';
   S.meta = null;
   S.metaSymbol = '';

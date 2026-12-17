@@ -18,6 +18,20 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.11",
+        "2026-12-17",
+        (
+            "Dragging a stop across the entry and parking it by the price no"
+            " longer sets the ticket flickering as if the app hung. A market"
+            " order's side is now decided when you move the stop and held while"
+            " it stands still, instead of being re-judged on every tick — so a"
+            " quote breathing across a parked stop cannot flip the ticket"
+            " buy / sell / blank at poll rate. If the market then truly walks"
+            " across the held stop and stays there, the notice says so and the"
+            " button waits; move the stop and the ticket recovers on the spot.",
+        ),
+    ),
+    (
         "0.2.10",
         "2026-12-15",
         (
