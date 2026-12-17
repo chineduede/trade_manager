@@ -18,6 +18,19 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.11",
+        "2026-12-17",
+        (
+            "The Help page caught up with the app. The pages list now covers"
+            " Rotation and the terminal card's own page, the Trading entry"
+            " mentions the watch strip, the per-symbol ticket memory and the"
+            " chained Modify, the Terminals entry notes the open icon, and the"
+            " guard examples name trade counts and flat by the close. The words"
+            " gained “owned” — the account-ownership pills and Take ownership —"
+            " and “pad”, the net-of-costs target.",
+        ),
+    ),
+    (
         "0.2.10",
         "2026-12-15",
         (
