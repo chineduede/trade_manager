@@ -1137,20 +1137,22 @@
       <section aria-label="The pages" class="panel">
         <div class="panel-head"><h2>The pages</h2></div>
         <dl class="help-dl">
-          <dt>Terminals</dt><dd>every terminal as a card in three zones — the master, the slaves, and the detected ones not yet used. Drag to assign; hover a card for its action icons, with the rare ones under ··· (right-click opens the same menu); click a card for its own page. A hidden terminal leaves the dashboard entirely and waits behind the Hidden button in the DETECTED zone's header.</dd>
-          <dt>Trading</dt><dd>the direct-trading ticket: place, modify, partly close or flatten — and every enabled slave copies it. Greyed out unless the profile trades directly.</dd>
-          <dt>Guards</dt><dd>rules that watch an account — daily loss, drawdown, lot caps and the rest — and decline, shrink or stop trades before a limit is reached. Rules belong to the account, and follow it to any terminal, in any profile.</dd>
+          <dt>Terminals</dt><dd>every terminal as a card in three zones — the master, the slaves, and the detected ones not yet used. Drag to assign; hover a card for its action icons, with the rare ones under ··· (right-click opens the same menu); click a card for its own page. An unassigned card's open icon just launches the terminal, exactly as a double-click outside the app would — no role given. A hidden terminal leaves the dashboard entirely and waits behind the Hidden button in the DETECTED zone's header.</dd>
+          <dt>Trading</dt><dd>the direct-trading ticket: place, modify, partly close or flatten — and every enabled slave copies it. The star by the symbol keeps it on the watch strip over the chart, and each symbol remembers how its ticket was last set; Modify chains a breakeven and a partial into one send, and the Tags column keeps what each trade was asked to do. Greyed out unless the profile trades directly.</dd>
+          <dt>Guards</dt><dd>rules that watch an account — daily loss, drawdown, lot caps, trade counts, flat by the close and the rest — and decline, shrink or stop trades before a limit is reached. Rules belong to the account, and follow it to any terminal, in any profile.</dd>
           <dt>Prop accounts</dt><dd>declared per account, on its own Account tab: slide “Prop account” on and enter the company, phase, fee and — when the firm closed an old login and issued this one — the login it carries on from, which copies that login's guard rules and initial balance over once. Rules are each account's own from there. The Prop accounts page is the read-only roll-up by company, lineage trailing each row.</dd>
+          <dt>Rotation</dt><dd>slave accounts in bins, one bin trading at a time — the rest sit out while their copies wind down managed, and the regular handover itself keeps every binned account's inactivity clock fresh, with no heartbeat trades. The period counts calendar days; when it is up, the wheel waits for the outgoing bin's flat moment and turns by hand or — a tick in the period dialog — by itself. Accounts in no bin are untouched, and the rotation reaches every profile.</dd>
           <dt>News</dt><dd>the week's Forex Factory releases, and what the news rule will do about each one — close or breakeven copies minutes before the release, if the rule is on.</dd>
           <dt>History</dt><dd>one card per copied trade with every step under it: placed, filled, changed, closed, and anything a guard did along the way. Money stays in the terminal — no P/L here, on purpose.</dd>
           <dt>Settings</dt><dd>the copier's own switches, for every terminal: what the profile is, dry run or live, connection timings. A save lands whole or not at all. The timings are the machine's and shared by every profile; the rest is the profile's own. The symbol catalog — which asset class each symbol is, for guard rules that care — also lives here, shared by every profile; the page's one Save button saves it along with everything else that changed.</dd>
+          <dt>A card's own page</dt><dd>click any terminal card for it: what the account is — identity, prop designation, guard rules, its place in the rotation — and how this terminal follows, from risk sizing and the R:R override to breakeven and symbol decoration.</dd>
         </dl>
       </section>
 
       <section aria-label="Always on screen" class="panel">
         <div class="panel-head"><h2>Always on screen</h2></div>
         <dl class="help-dl">
-          <dt>Profile pill</dt><dd>profiles are separate copiers — each its own window, terminals and settings. The pill (top left) opens another, or makes, renames and deletes them. What describes the account or the machine is shared between them: account names, guard rules and their memory, the cTrader login, connection timings.</dd>
+          <dt>Profile pill</dt><dd>profiles are separate copiers — each its own window, terminals and settings. The pill (top left) opens another, or makes, renames and deletes them. What describes the account or the machine is shared between them: account names, who owns which account, guard rules and their memory, the cTrader login, connection timings.</dd>
           <dt>Halt all</dt><dd>stops this profile's copying at once; nothing more is sent until the same button resumes it.</dd>
           <dt>Status bar</dt><dd>worker and feed health, what is being copied, and a DRY RUN badge whenever nothing real is sent.</dd>
           <dt>Log</dt><dd>the Log button raises a dock under every page — the copier's log and day book merged, narrowed to one terminal, problems only, or a word.</dd>
@@ -1162,9 +1164,11 @@
         <dl class="help-dl">
           <dt>dry run</dt><dd>the copier does everything but send: each would-be copy is worked out and logged, so the wiring can be judged safely.</dd>
           <dt>claimed</dt><dd>a terminal in use by one profile window is claimed, so a second window cannot drive it too. “In use elsewhere” on a card means exactly that; a stale claim clears itself within seconds.</dd>
+          <dt>owned</dt><dd>an account belongs to the profile that uses it, even while that profile's window is closed — everywhere else its card is read-only under an OWNED pill (ASSIGNED when the terminal install itself is another profile's). Unassigning or hiding it in the owning profile releases it; Take ownership, under ···, takes it here while that window is closed.</dd>
           <dt>given up</dt><dd>a copy left open but no longer managed — nothing will close or change it. Only unassigning or disabling a slave gives copies up; editing settings never does.</dd>
           <dt>breakeven</dt><dd>the stop moved to the entry plus costs once a trade is far enough ahead, so it can no longer lose.</dd>
           <dt>buffer</dt><dd>a guard acts at its buffer, deliberately short of the firm's hard limit — the tick mark on each rule's bar.</dd>
+          <dt>pad</dt><dd>with “land the target past the ticket's” on, each copy's target is set beyond the asked price by that copy's own costs, so a win pays its R:R after commission. Worked out exactly once, when the trade is first written — a target you move by hand propagates as written, never re-padded.</dd>
         </dl>
       </section>
     </div>
