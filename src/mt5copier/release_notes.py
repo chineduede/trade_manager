@@ -18,6 +18,38 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.11",
+        "2026-12-20",
+        (
+            "The rotation now handles terminals that hold several saved accounts."
+            " A prop firm's accounts often share one terminal install, and the"
+            " binner deliberately spreads them across different bins — so at"
+            " handover, the engine logs the install into whichever of its saved"
+            " accounts the incoming bin needs, at the flat moment, with the"
+            " password the terminal itself saved (never handled by the app), and"
+            " verifies the terminal really reports that account before counting"
+            " it live. Terminals with one account never switch and behave exactly"
+            " as before.",
+            "A login that fails or misses the wake deadline never holds the"
+            " wheel: the bin goes live without that account and the Rotation page"
+            " flags it in plain words (usually “save the password in MT5 once”)."
+            " Wake the bin and log in from the card to rescue it mid-period — it"
+            " joins the trading and the breaker's numbers the moment it connects.",
+            "Typing LIVE for an account is now remembered for that account, like"
+            " its saved password. Any account switch still turns live trading off"
+            " on the terminal, but the rotation's own switch turns it back on for"
+            " an account you already confirmed once; turning live trading off"
+            " yourself withdraws the memory too, so a deliberate no stays no.",
+            "Bins now refuse to seat two accounts of the same terminal install"
+            " together — one install trades one account at a time, so Recompute,"
+            " Set up bins and the joining flag all keep them apart, and say so"
+            " when they cannot.",
+            "Trade history steps now record which account the trade ran on, and"
+            " the History page shows it on each card — a switched install's"
+            " timeline stays honest about whose trade each was.",
+        ),
+    ),
+    (
         "0.2.10",
         "2026-12-15",
         (

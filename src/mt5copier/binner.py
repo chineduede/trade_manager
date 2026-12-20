@@ -18,6 +18,9 @@ a database or takes a lock.
 - Firm anti-affinity: two accounts at the same firm never share a bin -- unless the firm
   outgrows the bins, when the collision is allowed, scored heavily and said out loud
   (the approved relaxation).
+- Shared-terminal anti-affinity: two accounts that would trade on the same terminal
+  install never share a bin, with no relaxation -- one install trades one account at a
+  time, so a shared bin is not a worse arrangement, it is an impossible one.
 - Size bounds: no bin grows past ceil(n/K)+1 of its posture group.
 - An account with open positions is pinned: it is never moved, whatever it violates.
 
@@ -91,6 +94,11 @@ class AccountFacts:
     days_idle: int | None = None
     pinned: bool = False
     """Open positions: it stays where it is, whatever it violates."""
+    install: str | None = None
+    """The terminal install that would trade it (the one it is logged into, else the one
+    whose saved accounts list it). One install trades one account at a time, so two
+    accounts sharing an install never share a bin -- a hard constraint with no
+    relaxation: a clash is not scored against, it is physically impossible."""
 
     @property
     def conservative(self) -> bool:
@@ -179,11 +187,30 @@ def _fits(
     load = sum(1 for k, a in assignment.items() if a == bid and k != key)
     if load + 1 > cap[bid]:
         return False
+    if f.install:
+        # Never relaxed: allow_clash loosens the firm rule only. Two accounts on one
+        # install in one bin cannot both trade, whatever the score says.
+        for k, a in assignment.items():
+            if a == bid and k != key and facts[k].install == f.install:
+                return False
     if not allow_clash and f.firm:
         for k, a in assignment.items():
             if a == bid and k != key and facts[k].firm == f.firm:
                 return False
     return True
+
+
+def _no_install_clash(
+    bid: str, f: AccountFacts, assignment: dict[str, str], facts: dict[str, AccountFacts]
+) -> bool:
+    """Whether this bin seats the account without putting two accounts of one terminal
+    install together -- the check the belt-and-braces fallbacks run, since they bypass
+    :func:`_fits` on purpose."""
+    if not f.install:
+        return True
+    return not any(
+        a == bid and k != f.key and facts[k].install == f.install for k, a in assignment.items()
+    )
 
 
 def _lightest(
@@ -250,6 +277,39 @@ def propose(
             continue
         assignment[key] = found
         why[key] = f"a {kind} account belongs in a {kind} bin"
+
+    # --- repair: shared-terminal collisions, lowest value moves -------------------------
+    # Before the firm pass: an install clash is the harder fact (nothing relaxes it), so
+    # its moves land first and the firm pass sees the board as it will stand.
+    for bid in sorted(bins):
+        shared: dict[str, list[str]] = {}
+        for key, a in assignment.items():
+            inst = facts[key].install
+            if a == bid and inst:
+                shared.setdefault(inst, []).append(key)
+        for _inst, keys in sorted(shared.items()):
+            while len(keys) > 1:
+                keys.sort(key=lambda k: (facts[k].pinned, facts[k].value))
+                mover = keys[0]
+                if facts[mover].pinned:
+                    notes.append(
+                        "two accounts on one terminal install share a bin and are "
+                        "pinned by open trades"
+                    )
+                    break
+                found = _lightest(mover, bins, assignment, facts, cap) or _lightest(
+                    mover, bins, assignment, facts, cap, allow_clash=True
+                )
+                if found is None:
+                    notes.append(
+                        f"{mover} shares a terminal install with another member of its "
+                        f"bin and no other bin can seat it; one of the two will miss "
+                        f"the period -- log it into an install of its own"
+                    )
+                    break
+                assignment[mover] = found
+                why[mover] = "two accounts share one terminal install"
+                keys.remove(mover)
 
     # --- repair: firm collisions, lowest value moves ------------------------------------
     for bid in sorted(bins):
@@ -377,9 +437,19 @@ def bootstrap(facts: dict[str, AccountFacts]) -> Layout:
                 )
         if found is None:
             # The caps leave room for everyone, so this is belt and braces: the
-            # least-loaded bin of its posture rather than a lost account.
+            # least-loaded bin of its posture rather than a lost account -- but never
+            # one seating another account of the same terminal install, unless every
+            # bin does, which is then said out loud.
             ids = [bid for bid, b in bins.items() if _postured(b) is f.conservative]
-            found = min(ids, key=lambda bid: sum(1 for a in assignment.values() if a == bid))
+            clean = [bid for bid in ids if _no_install_clash(bid, f, assignment, facts)]
+            if not clean:
+                notes.append(
+                    f"{f.key} shares a terminal install with a member of every fitting "
+                    f"bin; one of the two will miss the period"
+                )
+            found = min(
+                clean or ids, key=lambda bid: sum(1 for a in assignment.values() if a == bid)
+            )
         assignment[f.key] = found
     groups = tuple(
         (b.posture, tuple(sorted(key for key, a in assignment.items() if a == bid)))
@@ -421,8 +491,16 @@ def place(
             )
     if found is None:
         # The caps count the newcomer, so this is belt and braces, bootstrap's way:
-        # the least-loaded bin of its posture rather than a dangling flag.
-        found = min(group, key=lambda bid: sum(1 for a in assignment.values() if a == bid))
+        # the least-loaded bin of its posture rather than a dangling flag -- preferring
+        # a bin without another account of the same terminal install, and saying so
+        # when there is none.
+        clean = [bid for bid in group if _no_install_clash(bid, f, assignment, facts)]
+        if not clean:
+            note = (
+                f"{key} shares a terminal install with a member of every fitting bin; "
+                f"one of the two will miss the period"
+            )
+        found = min(clean or group, key=lambda bid: sum(1 for a in assignment.values() if a == bid))
     return found, note
 
 

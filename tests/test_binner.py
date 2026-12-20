@@ -308,3 +308,72 @@ def test_alloc_mult_tilts_by_size_without_drowning_the_fee() -> None:
     assert alloc_mult(None) == 1.0, "no entered initial balance stays neutral"
     assert alloc_mult(0.0) == 1.0
     assert alloc_mult(-5.0) == 1.0
+
+
+# --- shared-terminal anti-affinity -----------------------------------------------------------
+
+
+def test_two_accounts_of_one_install_are_separated() -> None:
+    bins = bins_of(
+        a=Bin(name="A", members=("1@ftmo-x", "2@maven-x")),
+        b=Bin(name="B", members=("3@e8-x",)),
+    )
+    all_facts = by_key(
+        [
+            facts("1@ftmo-x", value=200.0, install="t1"),
+            facts("2@maven-x", install="t1"),
+            facts("3@e8-x"),
+        ]
+    )
+    got = propose(bins, all_facts)
+    assert [(m.key, m.to_bin) for m in got.moves] == [("2@maven-x", "b")], (
+        "the lighter of the install pair moves out"
+    )
+    assert "install" in got.moves[0].why
+
+
+def test_an_inseparable_install_pair_is_said_not_forced() -> None:
+    bins = bins_of(a=Bin(name="A", members=("1@ftmo-x", "2@maven-x")))
+    all_facts = by_key([facts("1@ftmo-x", install="t1"), facts("2@maven-x", install="t1")])
+    got = propose(bins, all_facts)
+    assert got.moves == ()
+    assert any("install" in n for n in got.notes)
+
+
+def test_place_respects_the_install_apartness() -> None:
+    # Bin A is far lighter but holds the newcomer's install-mate: B takes it.
+    bins = bins_of(
+        a=Bin(name="A", members=("1@ftmo-x",)),
+        b=Bin(name="B", members=("2@maven-x",)),
+    )
+    all_facts = by_key(
+        [
+            facts("1@ftmo-x", value=10.0, install="t1"),
+            facts("2@maven-x", value=500.0),
+            facts("3@e8-x", install="t1"),
+        ]
+    )
+    found, note = place(bins, all_facts, "3@e8-x")
+    assert found == "b"
+    assert note is None
+
+
+def test_bootstrap_keeps_one_installs_accounts_apart() -> None:
+    all_facts = by_key(
+        [
+            facts("1@ftmo-x", install="t1"),
+            facts("2@maven-x", install="t1"),
+            facts("3@e8-x"),
+            facts("4@alpha-x"),
+            facts("5@fund-x"),
+            facts("6@city-x"),
+            facts("7@topt-x"),
+            facts("8@blue-x"),
+        ]
+    )
+    layout = bootstrap(all_facts)
+    homes: dict[str, int] = {}
+    for i, (_posture, members) in enumerate(layout.groups):
+        for m in members:
+            homes[m] = i
+    assert homes["1@ftmo-x"] != homes["2@maven-x"]

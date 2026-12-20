@@ -75,6 +75,7 @@ _ADDED_COLUMNS = (
     ("steps", "lots", "REAL"),
     ("steps", "action", "TEXT NOT NULL DEFAULT ''"),
     ("steps", "guard", "TEXT NOT NULL DEFAULT ''"),
+    ("steps", "account", "TEXT NOT NULL DEFAULT ''"),
 )
 """Columns added after the table first shipped, added on open to a file that lacks them."""
 
@@ -114,6 +115,11 @@ class Step:
     guard: str = ""
     """What the slave's guards did to it -- ``Margin per trade shrunk it: from 3.5 to 1.2
     lots ...`` -- or empty."""
+    account: str = ""
+    """The account (``login@server``) the terminal was logged into when the step was
+    taken, or empty on steps written before this was kept. A terminal install the
+    rotation switches between accounts files every account's steps under its one
+    ``terminal_id``; this stamp is what keeps the timeline honest."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +161,12 @@ class Trade:
     @property
     def problems(self) -> int:
         return sum(1 for s in self.steps if s.problem)
+
+    @property
+    def account(self) -> str:
+        """The account the trade ran on, from its newest stamped step -- empty for a
+        trade recorded before steps carried the account."""
+        return next((s.account for s in reversed(self.steps) if s.account), "")
 
     @property
     def entry(self) -> Step | None:
@@ -357,8 +369,8 @@ class HistoryStore(SqliteStore):
                     return
                 db.execute(
                     "INSERT INTO steps (ts, terminal_id, master_ticket, symbol, label, kind, "
-                    "outcome, problem, master, slave, lots, action, guard) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "outcome, problem, master, slave, lots, action, guard, account) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         step.ts,
                         step.terminal_id,
@@ -373,6 +385,7 @@ class HistoryStore(SqliteStore):
                         step.lots,
                         step.action,
                         step.guard,
+                        step.account,
                     ),
                 )
                 db.commit()
@@ -390,12 +403,13 @@ class HistoryStore(SqliteStore):
         action: str,
         detail: str,
         *,
+        account: str = "",
         now: float | None = None,
     ) -> None:
         """A step the copier took by itself, such as a breakeven."""
         ts = time.time() if now is None else now
         step = Step(ts, terminal_id, master_ticket, symbol, label, NOTE, "", False, "", detail)
-        self.record(replace(step, action=action), now=ts)
+        self.record(replace(step, action=action, account=account), now=ts)
 
     def record_guard(self, action: GuardAction) -> None:
         """Write one thing a guard did."""
@@ -542,6 +556,7 @@ def _step(r: sqlite3.Row) -> Step:
         lots=r["lots"],
         action=r["action"],
         guard=r["guard"],
+        account=r["account"],
     )
 
 

@@ -4552,6 +4552,9 @@ function renderBins() {
     status.className = 'small yellow';
     status.textContent = rot.wakingName + ' is waking — its terminals are starting, and it '
       + 'goes live when they connect; the whole wheel rests until then';
+    (rot.switching || []).forEach(function (s) {
+      status.textContent += ' · logging ' + s.to + ' into ' + s.name;
+    });
   } else if (rot.active && rot.retired) {
     status.className = 'small red';
     status.textContent = rot.activeName + ' STOPPED'
@@ -5580,7 +5583,10 @@ function histCard(t) {
   head.appendChild(title);
   var route = document.createElement('span');
   route.className = 'mono hcard-route';
-  route.textContent = 'master #' + t.ticket + ' → ' + t.slave;
+  // A terminal install the rotation switches between accounts files several accounts'
+  // trades under one slave name; the stamp says whose this one was.
+  route.textContent = 'master #' + t.ticket + ' → ' + t.slave
+    + (t.account ? ' · ' + t.account : '');
   head.appendChild(route);
   head.appendChild(pill(t.status.toUpperCase(), HIST_STATUS_TONE[t.status] || 'muted'));
   if (t.problems) head.appendChild(pill(t.problems + ' FAILED', 'red'));

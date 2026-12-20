@@ -1450,6 +1450,15 @@ class DesktopApi:
         why = self._persist()
         if why is not None:
             return _no(why)
+        # The typed consent belongs to the account, like its saved password: banked, the
+        # rotation's own account switch may restore it; deliberately withdrawn, it stops
+        # being restored anywhere (user decision 2026-12-20). Every other switch still
+        # drops allow_live_trading itself, exactly as before.
+        consent_key = account_key(new.last_login, new.last_server)
+        if allow:
+            config_mod.bank_live_consent(consent_key)
+        else:
+            config_mod.drop_live_consent(consent_key)
         if allow:
             return _ok(
                 f"{name}: live trading allowed. Real orders will be sent to this "
@@ -2789,13 +2798,16 @@ class DesktopApi:
         on it -- and a missing fee weighs in at a flat baseline so value balancing
         still means something before every fee is entered."""
         prop = self._prop_store.current()
+        installs = self._engine.install_map([k for b in doc.bins.values() for k in b.members])
         facts: dict[str, binner.AccountFacts] = {}
         for b in doc.bins.values():
             for key in b.members:
-                facts[key] = self._account_facts(key, prop, now)
+                facts[key] = self._account_facts(key, prop, now, installs.get(key))
         return facts
 
-    def _account_facts(self, key: str, prop: Any, now: float) -> binner.AccountFacts:
+    def _account_facts(
+        self, key: str, prop: Any, now: float, install: str | None = None
+    ) -> binner.AccountFacts:
         """One account's :class:`~mt5copier.binner.AccountFacts`, assembled from the
         stores -- the rebinner's and the setup flow's shared reading."""
         facts = prop.of(key)
@@ -2847,6 +2859,7 @@ class DesktopApi:
             fragility=fragility,
             days_idle=self._idle_of(key, now)[0],
             pinned=pinned,
+            install=install,
         )
 
     def bins_state(self) -> dict[str, Any]:
@@ -2971,6 +2984,12 @@ class DesktopApi:
             if bid in by_id
         ]
         warnings = binner.idle_warnings(order, doc.bins, facts, doc.period_days)
+        # The handover's activate-and-flag advisories (spec §13): a member the wake
+        # could not log a terminal into is said here, loudest first, until it connects
+        # or the user fixes the login (Wake the bin, then log in from the card).
+        switching, switch_notes = self._engine.switch_state()
+        for key in sorted(switch_notes, reverse=True):
+            warnings.insert(0, f"{self._account_called(key)} needs a login: {switch_notes[key]}")
         if doc.bins and doc.dormancy and self._cfg.close_terminals is TerminalClosing.NEVER:
             warnings.append(
                 "dormancy is on but the app's close-terminals setting says never close: "
@@ -3042,6 +3061,9 @@ class DesktopApi:
                 "cooldownDays": doc.cooldown_days,
                 "waking": rot.waking,
                 "wakingName": doc.bins[rot.waking].name if rot.waking in doc.bins else None,
+                "switching": [
+                    {"name": self._account_called(k), "to": tname} for k, tname in switching
+                ],
                 "dormancy": doc.dormancy,
                 "auto": doc.auto_handover,
             },
@@ -3097,7 +3119,7 @@ class DesktopApi:
         over the binned accounts' facts plus the newcomer's. Returns (bin id, note)."""
         facts = self._bin_facts(doc, now)
         prop = self._prop_store.current()
-        facts[key] = self._account_facts(key, prop, now)
+        facts[key] = self._account_facts(key, prop, now, self._engine.install_map([key]).get(key))
         return binner.place(doc.bins, facts, key)
 
     def _pool_join_state(
@@ -3168,7 +3190,8 @@ class DesktopApi:
             return _no("pick at least one account")
         prop = self._prop_store.current()
         now = time.time()
-        facts = {k: self._account_facts(k, prop, now) for k in chosen}
+        installs = self._engine.install_map(chosen)
+        facts = {k: self._account_facts(k, prop, now, installs.get(k)) for k in chosen}
         layout = binner.bootstrap(facts)
         letters = "ABCDEFGH"
         n_cons = sum(1 for posture, _ in layout.groups if posture == "conservative")
@@ -3267,17 +3290,26 @@ class DesktopApi:
                     "connect it (or unbin it) before handing over"
                 )
         asleep = [k for k in b.members if k in dormant]
-        if asleep:
+        switches = self._engine.switches_pending(b.members, str(bid))
+        if asleep or switches:
             # Phase 5's two-phase handover: the bin's terminals are closed, so they
             # are started first -- the wheel rests meanwhile -- and the engine flips
             # the bin live with fresh anchors when they connect (or at the deadline,
             # with whoever did; the rest are named and anchored on first sight).
+            # A member with no terminal of its own goes the same way: the wake window
+            # is when the install that knows it is logged into it (spec §13).
             why = self._bin_store.begin_wake(str(bid), time.time() + _WAKE_GRACE_S)
             if why is not None:
                 return _no(why)
-            n = len(asleep)
+            said = []
+            if asleep:
+                n = len(asleep)
+                said.append(f"{n} terminal{'' if n == 1 else 's'} starting")
+            if switches:
+                n = len(switches)
+                said.append(f"{n} logging into the bin's account{'' if n == 1 else 's'}")
             return _ok(
-                f"{b.name} is waking: {n} terminal{'' if n == 1 else 's'} starting. "
+                f"{b.name} is waking: {' and '.join(said)}. "
                 f"It goes live when they connect (up to ~{int(_WAKE_GRACE_S // 60)} min); "
                 "the wheel rests meanwhile"
             )
@@ -3605,7 +3637,12 @@ class DesktopApi:
             for t, name in kept
             if (symbol in ("", "all") or t.symbol == symbol)
             and (not failed or t.problems)
-            and (not q or q in f"#{t.master_ticket} {t.symbol} {t.label} {name}".lower())
+            and (
+                not q
+                or q
+                in f"#{t.master_ticket} {t.symbol} {t.label} {name} "
+                f"{self._account_called(t.account) if t.account else ''}".lower()
+            )
         ]
         return {
             "days": cfg.history_days,
@@ -3621,6 +3658,10 @@ class DesktopApi:
         return {
             "key": f"{trade.terminal_id}|{trade.master_ticket}",
             "slave": slave,
+            # The account the trade ran on -- a terminal install the rotation switches
+            # files several accounts' trades under one slave name, and this tells them
+            # apart. Empty for steps written before the stamp existed.
+            "account": self._account_called(trade.account) if trade.account else "",
             "ticket": trade.master_ticket,
             "symbol": trade.symbol,
             "label": trade.label,

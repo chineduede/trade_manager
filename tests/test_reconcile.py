@@ -3387,3 +3387,216 @@ def test_the_veto_window_holds_a_fresh_join_back(engine: Engine) -> None:
     with engine._lock:
         engine._apply_joins(bins.current())
     assert bins.current().bin_of(key) is None, "inside the grace, the veto window stands"
+
+
+# --- the handover's account switches (spec section 13) ----------------------------------------
+
+
+def _switch_stage(
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    saved: tuple[int, ...] = (1001, 2002),
+) -> tuple[object, str, str, str, str]:
+    """Two bins on one install: A holds the account the slave is logged into, B holds one
+    only saved in the terminal's own data folder."""
+    from mt5copier import engine as engine_mod
+    from mt5copier.account_switch import Account as SwitchAccount
+    from mt5copier.bins import BinStore
+
+    bins = BinStore()
+    a, _ = bins.create("A")
+    b, _ = bins.create("B")
+    assert a is not None and b is not None
+    key_a, key_b = "1001@Firm-A", "2002@Firm-A"
+    bins.assign(key_a, a)
+    bins.assign(key_b, b)
+    monkeypatch.setattr(
+        engine_mod,
+        "known_accounts",
+        lambda tid, root=None: [SwitchAccount(login, "Firm-A") for login in saved],
+    )
+    engine._switch_async = False
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=1001,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+        balance=10_000.0,
+        equity=10_000.0,
+    )
+    engine._received_at[TID_SLAVE] = time.monotonic()
+    return bins, a, b, key_a, key_b
+
+
+def test_the_handover_logs_the_install_into_the_incoming_member(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mt5copier.account_switch import Account as SwitchAccount
+    from mt5copier.account_switch import LoginResult
+
+    bins, a, b, key_a, key_b = _switch_stage(engine, monkeypatch)
+    bins.activate(a, {key_a: 10_000.0}, now=time.time())
+    logged: list[tuple[str, int]] = []
+
+    def fake_login(tid: str, acct: SwitchAccount) -> LoginResult:
+        logged.append((tid, acct.login))
+        return LoginResult(True, "logged in", acct.login, acct.server)
+
+    monkeypatch.setattr(engine, "_switch_login", fake_login)
+    assert engine.switches_pending((key_a, key_b), b) == [key_b]
+    assert bins.begin_wake(b, deadline=time.time() + 120.0) is None
+    doc = bins.current()
+    with engine._lock:
+        engine._run_switches(doc, doc.bins[b], engine._accounts_map())
+    assert logged == [(TID_SLAVE, 2002)]
+    tcfg = engine.config.terminals[TID_SLAVE]
+    assert (tcfg.last_login, tcfg.last_server) == (2002, "Firm-A")
+    assert not tcfg.allow_live_trading, "no consent was ever typed for the new account"
+    assert engine.switch_state() == ([], {})
+    # The worker reconnects as the new member; the flip anchors it and B goes live.
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=2002,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+        balance=12_000.0,
+        equity=12_000.0,
+    )
+    engine._received_at[TID_SLAVE] = time.monotonic()
+    with engine._lock:
+        assert engine._finish_wake(bins.current())
+    doc = bins.current()
+    assert doc.rotation.active == b
+    assert dict(doc.rotation.start_equity) == {key_b: 12_000.0}
+
+
+def test_a_failed_login_activates_and_flags_until_fixed(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mt5copier.account_switch import LoginResult
+
+    bins, a, b, key_a, key_b = _switch_stage(engine, monkeypatch)
+    bins.activate(a, {key_a: 10_000.0}, now=time.time())
+    monkeypatch.setattr(
+        engine,
+        "_switch_login",
+        lambda tid, acct: LoginResult(False, "is its password saved in the terminal?"),
+    )
+    assert bins.begin_wake(b, deadline=time.time() - 1.0) is None  # deadline already past
+    doc = bins.current()
+    with engine._lock:
+        engine._run_switches(doc, doc.bins[b], engine._accounts_map())
+    _, notes = engine.switch_state()
+    assert "password" in notes[key_b]
+    with engine._lock:
+        assert engine._finish_wake(bins.current()), "the wheel is never held (activate and flag)"
+    doc = bins.current()
+    assert doc.rotation.active == b
+    assert doc.rotation.start_equity == ()
+    assert key_b in engine.switch_state()[1], "the advisory survives the flip"
+    # The rescue: fixed by hand mid-period, the account connects, anchors on first
+    # sight, and the advisory clears.
+    engine._snapshots[TID_SLAVE] = Snapshot(
+        terminal_id=TID_SLAVE,
+        state=WorkerState.CONNECTED,
+        login=2002,
+        server="Firm-A",
+        open_positions=(),
+        pending_orders=(),
+        balance=12_000.0,
+        equity=12_000.0,
+    )
+    engine._received_at[TID_SLAVE] = time.monotonic()
+    with engine._lock:
+        engine._late_anchors(bins.current())
+    assert dict(bins.current().rotation.start_equity) == {key_b: 12_000.0}
+    assert engine.switch_state()[1] == {}
+
+
+def test_the_switch_never_pulls_an_unbinned_or_incoming_install(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bins, a, b, key_a, key_b = _switch_stage(engine, monkeypatch)
+    # The slave sits on an unbinned account: it trades by its own settings, hands off.
+    assert bins.assign(key_a, None) is None
+    assert engine.switches_pending((key_b,), b) == []
+    # On a member of the incoming bin itself: it is about to trade as itself, hands off.
+    assert bins.assign(key_a, b) is None
+    assert engine.switches_pending((key_b,), b) == []
+    # Back in a resting bin: the install is fair game for the handover.
+    assert bins.assign(key_a, a) is None
+    assert engine.switches_pending((key_b,), b) == [key_b]
+
+
+def test_the_switch_waits_for_the_installs_flat_moment(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mt5copier.account_switch import Account as SwitchAccount
+    from mt5copier.account_switch import LoginResult
+
+    bins, a, b, key_a, key_b = _switch_stage(engine, monkeypatch)
+    bins.activate(a, {key_a: 10_000.0}, now=time.time())
+    logged: list[int] = []
+
+    def fake_login(tid: str, acct: SwitchAccount) -> LoginResult:
+        logged.append(acct.login)
+        return LoginResult(True, "logged in", acct.login, acct.server)
+
+    monkeypatch.setattr(engine, "_switch_login", fake_login)
+    assert bins.begin_wake(b, deadline=time.time() + 120.0) is None
+    # The install's book still shows a position (the outgoing copy winding down, or a
+    # hand trade): the login is queued but does not run.
+    engine._snapshots[TID_SLAVE] = replace(engine._snapshots[TID_SLAVE], open_positions=(pos(),))
+    doc = bins.current()
+    with engine._lock:
+        engine._run_switches(doc, doc.bins[b], engine._accounts_map())
+    assert logged == [] and TID_SLAVE in engine._switching
+    # Flat now: the queued switch runs.
+    engine._snapshots[TID_SLAVE] = replace(engine._snapshots[TID_SLAVE], open_positions=())
+    with engine._lock:
+        engine._run_switches(doc, doc.bins[b], engine._accounts_map())
+    assert logged == [2002]
+
+
+def test_the_rotation_restores_banked_live_consent(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mt5copier.account_switch import LoginResult
+    from mt5copier.config import bank_live_consent
+
+    bins, a, b, key_a, key_b = _switch_stage(engine, monkeypatch)
+    bins.activate(a, {key_a: 10_000.0}, now=time.time())
+    engine.config.replace_terminal(
+        engine.config.terminals[TID_SLAVE].model_copy(
+            update={"last_login": 1001, "last_server": "Firm-A", "allow_live_trading": True}
+        )
+    )
+    bank_live_consent(key_b)
+    monkeypatch.setattr(
+        engine,
+        "_switch_login",
+        lambda tid, acct: LoginResult(True, "logged in", acct.login, acct.server),
+    )
+    assert bins.begin_wake(b, deadline=time.time() + 120.0) is None
+    doc = bins.current()
+    with engine._lock:
+        engine._run_switches(doc, doc.bins[b], engine._accounts_map())
+    tcfg = engine.config.terminals[TID_SLAVE]
+    assert tcfg.last_login == 2002
+    assert tcfg.allow_live_trading, "typed consent is the account's and came back with it"
+
+
+def test_auto_handover_goes_two_phase_for_a_switch(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bins, a, b, key_a, key_b = _switch_stage(engine, monkeypatch)
+    assert bins.set_auto_handover(True) is None
+    bins.activate(a, {key_a: 10_000.0}, now=time.time() - 8 * 86400.0)
+    with engine._lock:
+        assert engine._auto_handover(bins.current()), "the period is up and B needs a login"
+    assert bins.current().rotation.waking == b
