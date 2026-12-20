@@ -368,7 +368,7 @@ possibility of veto. Moves between bins stay proposal-only; what automates is jo
 - No time-based application: "next flat moment" is the only trigger; nothing closes a
   position to make a join land.
 
-## 13. Shared terminals — rotation-driven account switch (designed 2026-12-20, not built)
+## 13. Shared terminals — rotation-driven account switch (designed and built 2026-12-20)
 
 ### Problem
 

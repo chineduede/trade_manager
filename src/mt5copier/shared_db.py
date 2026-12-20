@@ -75,6 +75,12 @@ BINS = "bins"
 """The slave bins and their rotation -- see :mod:`mt5copier.bins`. Machine-wide like the
 guards they sit beside: which bin is live is a fact about the fleet, not a profile. Born
 in the database."""
+LIVE_CONSENT = "live_consent"
+"""Which accounts the person has typed the live-trading consent for, keyed by account.
+Deliberately apart from the policy bank: ``allow_live_trading`` is withdrawn on every
+account switch and never rides :data:`mt5copier.config.POLICY_FIELDS` -- only the
+rotation's own switch restores it, and only for an account whose consent was typed once
+(user decision 2026-12-20). Born in the database."""
 
 _IMPORTED = "json_imported"
 """The ``meta`` store name whose presence says the one-time JSON import has run."""
@@ -90,6 +96,7 @@ _TABLES = frozenset(
         "prop_facts",
         "account_owners",
         "bins",
+        "live_consent",
     }
 )
 
@@ -121,6 +128,7 @@ class SharedDb(SqliteStore):
         CREATE TABLE IF NOT EXISTS prop_facts(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS account_owners(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS bins(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS live_consent(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     """
 
     @property

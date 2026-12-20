@@ -3,7 +3,10 @@
 **Only an unassigned terminal is switched.** A terminal with a role holds copies made on the
 account it is logged into, filed by terminal; switching under them would leave records of
 tickets that are not on the new account. Unassigning first already asks about those copies and
-lets them go, so switching itself never has to.
+lets them go, so switching itself never has to. The one exception is the rotation's own
+handover switch (bin-rotation spec §13), which runs at the terminal's flat moment -- closed
+copies are already gone from the ledger and resting lets nothing new land -- so there are no
+copies to leave behind; the engine owns that path, and the UI's rule stands everywhere else.
 
 **The account list is read from disk, without connecting.** A terminal keeps a folder for each
 account that has ever connected in it, ``bases/<server>/trades/<login>``. That says the account

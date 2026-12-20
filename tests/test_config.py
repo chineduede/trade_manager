@@ -905,3 +905,19 @@ def test_the_memory_lives_outside_the_profiles_config(tmp_path: Path) -> None:
     )
     tcfg, restored = restore_policy(load(path).terminals[TID_A])
     assert restored and tcfg.risk_percent == 2.5
+
+
+# --- the live-consent bank (spec section 13) ---------------------------------------------------
+
+
+def test_live_consent_banks_and_withdraws() -> None:
+    from mt5copier.config import bank_live_consent, drop_live_consent, live_consent
+
+    key = "1001@Firm-A"
+    assert not live_consent(key)
+    bank_live_consent(key)
+    assert live_consent(key)
+    drop_live_consent(key)
+    assert not live_consent(key), "a deliberate no stays no"
+    bank_live_consent(None)  # an account the terminal cannot name: a no-op, never a crash
+    assert not live_consent(None)

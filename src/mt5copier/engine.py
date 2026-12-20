@@ -26,7 +26,10 @@ from pathlib import Path
 from typing import Any
 
 from . import binner, ownership, role_actions
-from .bins import WAKE_GRACE_S, BinsDoc, BinStore, period_up
+from .account_switch import Account as SwitchAccount
+from .account_switch import LoginResult, known_accounts
+from .account_switch import log_in as switch_log_in
+from .bins import WAKE_GRACE_S, Bin, BinsDoc, BinStore, period_up
 from .breakeven import (
     breakeven_level,
     buffer_distance,
@@ -48,7 +51,11 @@ from .config import (
     TerminalConfig,
     account_key,
     fold_ctrader_accounts,
+    live_consent,
     merge_discovery,
+    record_login,
+    remember_policy,
+    restore_policy,
 )
 from .config import (
     save as save_config,
@@ -135,6 +142,22 @@ _PEEK_PATIENCE_S = 180.0
 """How long a history peek keeps a dormant terminal awake before giving up: enough
 for a cold MT5 start, a login and the worker's first history read, never so long
 that a wedged terminal spends the day running."""
+
+
+@dataclass
+class _SwitchJob:
+    """One handover account switch in flight: this terminal is being logged into this
+    incoming-bin member (spec §13). While a job stands, ``sync()`` wants no worker for
+    the terminal -- the login process must have it to itself."""
+
+    key: str
+    """The account being logged into, as ``login@server``."""
+    acct: SwitchAccount
+    started: bool = False
+    """Whether the login itself is running; before that the job waits for the old
+    worker to stop and the terminal's book to read safe."""
+
+
 """How long the engine remembers which command_id it last sent for a key, so a stale answer
 can be recognised and refused. Comfortably longer than the ledger's in-flight timeout, since
 the whole point is to still know about a command the ledger has already given up on."""
@@ -362,6 +385,20 @@ class Engine:
         """When each terminal was last peeked (this process): a terminal whose peek
         timed out is not retried before tomorrow or a restart, whichever is first."""
         self._peek_next_at = 0.0
+        self._switching: dict[str, _SwitchJob] = {}
+        """Per terminal id, the handover account switch in flight for it (spec §13). A
+        terminal here is wanted by no worker until the switch lands or fails."""
+        self._switch_notes: dict[str, str] = {}
+        """Per account key, why the handover could not log a terminal into it -- the
+        Rotation page's activate-and-flag advisory (user decision 2026-12-20). Cleared
+        when the account connects, when a fresh switch is queued for it, and at each
+        flip for keys outside the new live bin."""
+        self._known_cache: dict[str, tuple[float, frozenset[str]]] = {}
+        """Per terminal id, the account keys its own data folder knows (a disk walk,
+        cached a minute)."""
+        self._switch_async = True
+        """Test seam: False runs a queued login inline in the housekeeping tick instead
+        of on a thread of its own."""
         self._last_equity: dict[str, tuple[float, float]] = {}
         """Per account key, the last equity any snapshot reported and when (wall
         clock): what the Rotation page shows for a dormant member, labeled as of its
@@ -502,6 +539,11 @@ class Engine:
             bins_doc = self._bins.current()
             wanted: dict[str, TerminalConfig] = {}
             for tcfg in self._cfg.assigned():
+                if tcfg.role is Role.SLAVE and tcfg.terminal_id in self._switching:
+                    # Mid-switch (the rotation handover is logging it into another
+                    # account): the login process must have the terminal to itself, so
+                    # no worker is wanted until the switch lands or fails.
+                    continue
                 if tcfg.role is Role.SLAVE and self._bin_dormant(tcfg.terminal_id, bins_doc):
                     # Dormant (phase 5): resting in the rotation with a flat book, so
                     # there is nothing to manage and nothing to copy. Not wanted means
@@ -2182,6 +2224,7 @@ class Engine:
                         if booking
                         else ""
                     ),
+                    account=self._account_of(cfg.terminal_id) or "",
                 )
                 log.info(
                     "%s: breakeven reached on #%s %s (fill %s, now %s); stop moves to %s and "
@@ -2421,6 +2464,230 @@ class Engine:
             return False
         return True
 
+    # --- the handover's account switches (spec §13) -------------------------------------------
+    # One terminal install can hold several saved accounts that the binner spreads across
+    # bins (firm anti-affinity does exactly that to a per-firm install). At handover, an
+    # incoming member with no terminal of its own is logged into the install that knows
+    # it, at that install's flat moment -- the saved-password login of account_switch,
+    # under the role, which is safe here and only here: the flat boundary means no live
+    # copy row can mis-attribute, and resting means nothing new lands meanwhile. A login
+    # that fails or misses the wake deadline never holds the wheel: the bin goes live
+    # without the account and the Rotation page flags it (user decision 2026-12-20).
+
+    def _accounts_map(self) -> dict[str, str]:
+        """Account key -> terminal id for this profile's slaves, by the account each is
+        (or was last) logged into. Caller holds the lock."""
+        out: dict[str, str] = {}
+        for cfg in self._cfg.slaves:
+            key = self._account_of(cfg.terminal_id)
+            if key is not None:
+                out[key] = cfg.terminal_id
+        return out
+
+    def _known_of(self, terminal_id: str) -> frozenset[str]:
+        """The accounts this terminal's own data folder knows, as keys -- the
+        account_switch reading, cached a minute because it walks the disk. Caller holds
+        the lock."""
+        now = time.monotonic()
+        hit = self._known_cache.get(terminal_id)
+        if hit is not None and now - hit[0] < 60.0:
+            return hit[1]
+        found = frozenset(
+            key
+            for a in known_accounts(terminal_id)
+            if (key := account_key(a.login, a.server)) is not None
+        )
+        self._known_cache[terminal_id] = (now, found)
+        return found
+
+    def _switch_target(
+        self, key: str, doc: BinsDoc, incoming: str, accounts: Mapping[str, str]
+    ) -> str | None:
+        """The terminal the handover would log into ``key``, or None.
+
+        An enabled, unhidden MT5 slave of this profile whose saved accounts know the
+        key, and whose current account -- if any -- is a *binned* account outside the
+        incoming bin: an unbinned slave trades by its own settings and is never pulled
+        out from under, and an incoming member's terminal is about to trade as itself.
+        The terminal already logged into the account wins resolution upstream (it is in
+        ``accounts``), so a single-account install never reaches here. Caller holds the
+        lock."""
+        if key in accounts or ownership.owned_elsewhere(key) is not None:
+            return None
+        for tid in sorted(self._cfg.terminals):
+            tcfg = self._cfg.terminals[tid]
+            if tcfg.role is not Role.SLAVE or tcfg.is_ctrader:
+                continue
+            if not tcfg.enabled or tcfg.hidden or tcfg.exe_path is None:
+                continue
+            if tid in self._switching:
+                continue
+            if ownership.assigned_elsewhere(tcfg) is not None:
+                continue
+            cur = self._account_of(tid)
+            if cur is not None:
+                found = doc.bin_of(cur)
+                if found is None or found[0] == incoming:
+                    continue
+            if key not in self._known_of(tid):
+                continue
+            return tid
+        return None
+
+    def _run_switches(self, doc: BinsDoc, b: Bin, accounts: dict[str, str]) -> bool:
+        """Queue and progress the waking bin's account switches. Returns whether sync()
+        should run -- a queued terminal's worker must stop before the login can have the
+        terminal. Caller holds the lock."""
+        want_sync = False
+        incoming = doc.rotation.waking or ""
+        switching_keys = {job.key for job in self._switching.values()}
+        for key in b.members:
+            if key in accounts or key in switching_keys:
+                continue
+            tid = self._switch_target(key, doc, incoming, accounts)
+            if tid is None:
+                continue
+            login, _, server = key.partition("@")
+            if not login.isdigit() or not server:
+                continue
+            self._switching[tid] = _SwitchJob(key=key, acct=SwitchAccount(int(login), server))
+            self._switch_notes.pop(key, None)
+            log.info(
+                "handover: %s will be logged in to %s for bin %r",
+                self._cfg.display_name(tid),
+                key,
+                b.name,
+            )
+            want_sync = True
+        for tid, job in list(self._switching.items()):
+            if job.started:
+                continue
+            if tid in self._workers:
+                want_sync = True  # sync() stops it; the next tick starts the login
+                continue
+            if self._slave_book_open(tid) is True:
+                # Believed copies still on the old account (or a visible book): the
+                # switch waits for its flat moment, exactly as the flip does.
+                continue
+            job.started = True
+            if self._switch_async:
+                threading.Thread(
+                    target=self._switch_thread,
+                    args=(tid, job),
+                    name=f"switch-{tid[:8]}",
+                    daemon=True,
+                ).start()
+            else:
+                self._switch_thread(tid, job)
+        return want_sync
+
+    def _switch_login(self, terminal_id: str, acct: SwitchAccount) -> LoginResult:
+        """The blocking login itself, the API's _log_in shape: never under the lock."""
+        tcfg = self._cfg.terminals.get(terminal_id)
+        if tcfg is None or tcfg.exe_path is None:
+            return LoginResult(False, "it has no terminal executable")
+        try:
+            return switch_log_in(
+                Path(tcfg.exe_path), acct, log_dir() / f"login-{terminal_id[:8]}.log"
+            )
+        except Exception as exc:
+            log.exception("logging %s in to %s@%s failed", terminal_id[:8], acct.login, acct.server)
+            return LoginResult(False, f"the login process failed: {exc!r}")
+
+    def _switch_thread(self, terminal_id: str, job: _SwitchJob) -> None:
+        """One switch from login to bookkeeping, on its own thread (or inline in tests)."""
+        result = self._switch_login(terminal_id, job.acct)
+        with self._lock:
+            self._switch_landed(terminal_id, job, result)
+        self.sync()
+
+    def _switch_landed(self, terminal_id: str, job: _SwitchJob, result: LoginResult) -> None:
+        """File a finished switch: on success, the account_login bookkeeping (policy
+        bank and restore, ownership swap, recorded login) plus the one thing only the
+        rotation restores -- the typed live consent remembered for the account; on
+        failure, the advisory note the Rotation page flags. Caller holds the lock."""
+        self._switching.pop(terminal_id, None)
+        self._bins_tick_at = 0.0  # look again at once, whichever way it went
+        tcfg = self._cfg.terminals.get(terminal_id)
+        if tcfg is None or not result.ok:
+            why = result.said if tcfg is not None else "the terminal is gone; rescan"
+            self._switch_notes[job.key] = why
+            log.warning(
+                "handover: %s was not logged in to %s: %s",
+                self._cfg.display_name(terminal_id) if tcfg is not None else terminal_id[:8],
+                job.key,
+                why,
+            )
+            return
+        name = self._cfg.display_name(terminal_id)
+        remember_policy(tcfg)
+        old_key = ownership.key_of(tcfg)
+        tcfg = record_login(tcfg, result.login, result.server or job.acct.server)
+        tcfg, _restored = restore_policy(tcfg)
+        new_key = account_key(tcfg.last_login, tcfg.last_server)
+        if not tcfg.allow_live_trading and live_consent(new_key):
+            # record_login withdrew the typed consent, as every switch does; the
+            # rotation alone puts it back, and only for an account it was typed for
+            # once (user decision 2026-12-20).
+            tcfg = tcfg.model_copy(update={"allow_live_trading": True})
+            log.info(
+                "%s: live trading stays allowed on %s (its consent is remembered)", name, new_key
+            )
+        self._cfg.replace_terminal(tcfg)
+        ownership.release(old_key)
+        refused = ownership.take_for(tcfg)
+        if refused is not None:
+            log.warning("handover: %s could not own %s: %s", name, new_key, refused)
+        self._save_recorded()
+        self._switch_notes.pop(job.key, None)
+        log.info("handover: %s is logged in to %s", name, job.key)
+
+    def switches_pending(self, members: Sequence[str], incoming: str) -> list[str]:
+        """Which of these accounts the handover to bin ``incoming`` would have to log a
+        terminal into: no slave holds them now, and an install of this profile has them
+        saved. The activate click's two-phase question."""
+        with self._lock:
+            doc = self._bins.current()
+            accounts = self._accounts_map()
+            return [
+                k
+                for k in members
+                if k not in accounts and self._switch_target(k, doc, incoming, accounts) is not None
+            ]
+
+    def switch_state(self) -> tuple[list[tuple[str, str]], dict[str, str]]:
+        """The Rotation page's reading: (account key, terminal name) per switch in
+        flight, and the activate-and-flag advisories by account key."""
+        with self._lock:
+            flights = [
+                (job.key, self._cfg.display_name(tid)) for tid, job in self._switching.items()
+            ]
+            return flights, dict(self._switch_notes)
+
+    def install_map(self, keys: Collection[str]) -> dict[str, str]:
+        """The terminal install that would trade each account: the one logged into it
+        now, else the first enabled slave install whose saved accounts know it -- the
+        binner's shared-terminal identity (two accounts of one install never share a
+        bin). Accounts no install knows are absent."""
+        with self._lock:
+            accounts = self._accounts_map()
+            out: dict[str, str] = {}
+            for key in keys:
+                tid = accounts.get(key)
+                if tid is None:
+                    for cand in sorted(self._cfg.terminals):
+                        tcfg = self._cfg.terminals[cand]
+                        if tcfg.role is not Role.SLAVE or tcfg.is_ctrader:
+                            continue
+                        if not tcfg.enabled or tcfg.hidden:
+                            continue
+                        if key in self._known_of(cand):
+                            tid = cand
+                            break
+                if tid is not None:
+                    out[key] = tid
+            return out
+
     _JOIN_GRACE_S = 60.0
     """The veto window on a pending join: how long after it is proposed the engine
     waits before landing it at the account's flat moment. Long enough to dismiss a
@@ -2464,8 +2731,14 @@ class Engine:
         want_sync = False
         with self._lock:
             doc = self._bins.current()
-            if doc.rotation.waking is not None and self._finish_wake(doc):
-                doc = self._bins.current()
+            if doc.rotation.waking is not None:
+                waking_bin = doc.bins.get(doc.rotation.waking)
+                if waking_bin is not None and self._run_switches(
+                    doc, waking_bin, self._accounts_map()
+                ):
+                    want_sync = True
+                if self._finish_wake(doc):
+                    doc = self._bins.current()
             if doc.joins and self._apply_joins(doc):
                 doc = self._bins.current()
             if self._auto_handover(doc):
@@ -2519,6 +2792,10 @@ class Engine:
             tid = cfg.terminal_id
             if tid in self._workers or cfg.is_ctrader:
                 continue
+            if tid in self._switching:
+                # Mid-switch for the handover: a peek would spawn a worker under the
+                # login process; its account's clock can wait a tick.
+                continue
             if not self._bin_dormant(tid, doc):
                 # Only terminals this engine itself keeps closed: anything else that
                 # is down is sync()'s business (or the user's hide), not a peek's.
@@ -2567,6 +2844,8 @@ class Engine:
             equity = self._slave_fresh_equity(cfg.terminal_id)
             if equity is not None:
                 self._bins.add_anchor(key, equity)
+                # A flagged member that made it after all: the advisory is done.
+                self._switch_notes.pop(key, None)
 
     def _finish_wake(self, doc: BinsDoc) -> bool:
         """The second half of a two-phase handover: the waking bin's terminals were
@@ -2582,11 +2861,7 @@ class Engine:
         if b is None:
             return False
         now = time.time()
-        accounts: dict[str, str] = {}
-        for cfg in self._cfg.slaves:
-            key = self._account_of(cfg.terminal_id)
-            if key is not None:
-                accounts[key] = cfg.terminal_id
+        accounts = self._accounts_map()
         equity: dict[str, float] = {}
         missing: list[str] = []
         for key in b.members:
@@ -2615,6 +2890,21 @@ class Engine:
             log.warning("could not finish waking bin %r: %s", b.name, why)
             return False
         if missing:
+            # Activate and flag, never hold the wheel (user decision 2026-12-20). A
+            # member whose switch is still in flight keeps its chance -- a late landing
+            # connects and anchors on first sight; one that no install of this profile
+            # knows gets the advisory, unless another profile owns it (its engine's
+            # business, not this one's).
+            switching_keys = {job.key for job in self._switching.values()}
+            for k in missing:
+                if k in switching_keys or k in self._switch_notes:
+                    continue
+                if accounts.get(k) is not None or ownership.owned_elsewhere(k) is not None:
+                    continue
+                self._switch_notes[k] = (
+                    "no terminal is logged into it and none of this profile's installs "
+                    "has it saved; log into it once from MT5 with the password saved"
+                )
             log.warning(
                 "bin %r is live without %s (not connected by the wake deadline); "
                 "each joins the trading and the breaker's aggregate when it connects",
@@ -2623,6 +2913,7 @@ class Engine:
             )
         else:
             log.info("bin %r is live: all %d member(s) connected", b.name, len(b.members))
+        self._switch_notes = {k: v for k, v in self._switch_notes.items() if k in b.members}
         return True
 
     def _auto_handover(self, doc: BinsDoc) -> bool:
@@ -2645,11 +2936,7 @@ class Engine:
         now = time.time()
         if rot.activated_at is None or not period_up(rot.activated_at, doc.period_days, now):
             return False
-        accounts: dict[str, str] = {}
-        for cfg in self._cfg.slaves:
-            key = self._account_of(cfg.terminal_id)
-            if key is not None:
-                accounts[key] = cfg.terminal_id
+        accounts = self._accounts_map()
         out = doc.bins.get(rot.active)
         if out is not None:
             for key in out.members:
@@ -2668,16 +2955,28 @@ class Engine:
             return False
         b = doc.bins[nxt]
         asleep = [k for k in b.members if k in accounts and self._bin_dormant(accounts[k], doc)]
-        if asleep:
+        needs = [
+            k
+            for k in b.members
+            if k not in accounts and self._switch_target(k, doc, nxt, accounts) is not None
+        ]
+        if asleep or needs:
+            # A member with no terminal of its own goes two-phase too: the wake window
+            # is when its install is logged into it (spec §13).
             why = self._bins.begin_wake(nxt, now + WAKE_GRACE_S)
             if why is not None:
                 log.warning("auto handover could not wake bin %r: %s", b.name, why)
                 return False
+            said = []
+            if asleep:
+                said.append(f"{len(asleep)} terminal(s) waking first")
+            if needs:
+                said.append(f"{len(needs)} logging into the bin's accounts")
             log.info(
-                "the period is up: handing over to bin %r by itself -- %d terminal(s) "
-                "waking first, the wheel resting meanwhile",
+                "the period is up: handing over to bin %r by itself -- %s, "
+                "the wheel resting meanwhile",
                 b.name,
-                len(asleep),
+                " and ".join(said),
             )
             return True
         equity: dict[str, float] = {}
@@ -3003,6 +3302,7 @@ class Engine:
                 copy.type.name.lower(),
                 "breakeven",
                 "exempted by hand" if exempt else "re-enabled by hand",
+                account=self._account_of(terminal_id) or "",
             )
         if done:
             log.info(
@@ -3042,6 +3342,7 @@ class Engine:
             copy.type.name.lower(),
             "breakeven",
             f"price set to {price:g} by hand" if price else "price cleared by hand",
+            account=self._account_of(terminal_id) or "",
         )
         log.info(
             "#%s on %s: breakeven price %s by hand",
@@ -3491,7 +3792,12 @@ class Engine:
         under the engine's lock; a failure here must never reach the copying."""
         try:
             self._history.keep_days = self._cfg.history_days
-            self._history.record(step_for(head, outcome, action))
+            self._history.record(
+                replace(
+                    step_for(head, outcome, action),
+                    account=self._account_of(outcome.terminal_id) or "",
+                )
+            )
             if outcome.guard:
                 account = self._account_of(outcome.terminal_id) or ""
                 for note in outcome.guard:
@@ -4195,6 +4501,7 @@ class Engine:
                     else "settings changed: the copier no longer closes, moves or partly "
                     "closes this copy, which stays open on the slave"
                 ),
+                account=self._account_of(terminal_id) or "",
             )
         if self._cfg.dry_run:
             log.warning("dry run: %d simulated copies on %s let go", len(let_go), label)

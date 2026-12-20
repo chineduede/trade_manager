@@ -215,3 +215,47 @@ def test_the_engine_keeps_what_the_day_book_settles(tmp_path: Path) -> None:
     eng._day.end_tick([], {})
     [trade] = eng.trade_history(TID_S1)
     assert trade.master_ticket == 11 and trade.status == "open"
+
+
+# --- the account stamp (shared-terminal installs, spec section 13) -----------------------------
+
+
+def test_steps_carry_the_account_and_the_trade_reads_it(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path / "h.db")
+    store.record(replace(step(100.0, ticket=1), account="1001@Firm-A"), now=100.0)
+    store.record(
+        replace(step(200.0, ActionKind.CLOSE, ticket=1, slave="closed"), account="1001@Firm-A"),
+        now=200.0,
+    )
+    store.record(replace(step(300.0, ticket=2), account="2002@Firm-A"), now=300.0)
+    trades = store.trades(TID_S1)
+    assert {t.master_ticket: t.account for t in trades} == {1: "1001@Firm-A", 2: "2002@Firm-A"}
+
+
+def test_an_old_file_gains_the_account_column(tmp_path: Path) -> None:
+    import sqlite3
+
+    raw = sqlite3.connect(tmp_path / "h.db")
+    raw.executescript(
+        "CREATE TABLE steps ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, terminal_id TEXT NOT NULL, "
+        "master_ticket INTEGER NOT NULL, symbol TEXT NOT NULL, label TEXT NOT NULL, "
+        "kind TEXT NOT NULL, outcome TEXT NOT NULL, problem INTEGER NOT NULL, "
+        "master TEXT NOT NULL, slave TEXT NOT NULL);"
+    )
+    raw.execute(
+        "INSERT INTO steps (ts, terminal_id, master_ticket, symbol, label, kind, outcome, "
+        "problem, master, slave) VALUES (100.0, ?, 1, 'BTCUSD', 'buy', 'open', 'done', 0, "
+        "'', 'opened')",
+        (TID_S1,),
+    )
+    raw.commit()
+    raw.close()
+    store = HistoryStore(tmp_path / "h.db")
+    trades = store.trades(TID_S1)
+    assert trades and trades[0].account == "", "old steps read as unstamped, never a crash"
+    store.record(
+        replace(step(200.0, ActionKind.CLOSE, ticket=1, slave="closed"), account="1001@Firm-A"),
+        now=200.0,
+    )
+    assert store.trades(TID_S1)[0].account == "1001@Firm-A"

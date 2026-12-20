@@ -22,6 +22,7 @@ position size -- it sizes from its own balance and its own risk setting every ti
 from __future__ import annotations
 
 import json
+import time
 from enum import StrEnum
 from pathlib import Path
 from typing import Self
@@ -558,6 +559,40 @@ def restore_policy(tcfg: TerminalConfig) -> tuple[TerminalConfig, bool]:
     except ValidationError:
         log.warning("the settings remembered for %s no longer load; keeping the current ones", key)
         return tcfg, False
+
+
+def bank_live_consent(key: str | None) -> None:
+    """Remember that the live-trading consent was typed for this account.
+
+    ``allow_live_trading`` itself stays per terminal and is still withdrawn by every
+    account switch (:func:`record_login`); this is the one fact that lets the *rotation's
+    own* switch put it back for an account whose consent was already given once -- typed
+    live consent is the account's, like its saved password (user decision 2026-12-20).
+    Kept apart from :data:`POLICY_FIELDS` on purpose: the policy bank restores silently
+    everywhere a terminal starts holding an account, and this must not."""
+    if key is None:
+        return
+    db = shared_db.get()
+    with db.change(shared_db.LIVE_CONSENT):
+        db.put("live_consent", key, {"since": time.time()})
+
+
+def drop_live_consent(key: str | None) -> None:
+    """Withdraw the remembered consent: the person deliberately turned live trading off
+    for this account, and the rotation must stop restoring it."""
+    if key is None:
+        return
+    db = shared_db.get()
+    with db.change(shared_db.LIVE_CONSENT):
+        db.drop("live_consent", key)
+
+
+def live_consent(key: str | None) -> bool:
+    """Whether the live-trading consent was ever typed for this account (and not since
+    withdrawn)."""
+    if key is None:
+        return False
+    return isinstance(shared_db.get().fetch("live_consent", key), dict)
 
 
 class AppConfig(BaseModel):
