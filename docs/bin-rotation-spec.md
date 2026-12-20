@@ -191,6 +191,8 @@ in challenge phase at all.
    bins laid out from a clean slate, inert until activation.
 7. **Self-maintaining membership**: the "joins the rotation" flag + pending joins with
    a veto window (§12). Stacked on phase 6 and the Account tab.
+8. **Shared terminals**: rotation-driven account switch at the flat boundary (§13).
+   Stacked on phase 5's two-phase wake.
 
 Each phase on its own branch off master, release notes line before merge, PR-only master,
 ask before merging (standing rules).
@@ -365,3 +367,122 @@ possibility of veto. Moves between bins stay proposal-only; what automates is jo
 - No auto-rebalancing: drift between bins remains Recompute's proposal diff.
 - No time-based application: "next flat moment" is the only trigger; nothing closes a
   position to make a join land.
+
+## 13. Shared terminals — rotation-driven account switch (designed 2026-12-20, not built)
+
+### Problem
+
+A prop firm hands out several accounts that all log into the **same terminal install**
+(3–4 saved accounts, one install per firm). Firm anti-affinity (§4) puts those accounts
+in *different* bins — which is exactly backwards for the rotation as built: membership is
+resolved through the account a terminal is **currently logged into** (`_account_of`:
+latest snapshot, else last-known login). The install trades whichever account happened to
+be logged in when its bin was last live; every other member of an incoming bin that lives
+on that install has no terminal of its own, so activation completes without it ("live
+without X — not connected by the wake deadline") and the account silently misses its
+period. Today the only fix is a manual account switch at every handover — which auto
+handover does not wait for.
+
+### The rule
+
+At handover, before anchors are taken, every terminal that **can reach** a member of the
+incoming bin but **holds a different account** is logged into that member — the
+`account_switch.log_in` flow: no password ever handled (MT5 uses the one saved in the
+terminal), result verified against what the terminal reports afterwards. The bin counts
+an account as live only when that verification passed.
+
+"Can reach" is resolved account → terminal, in order:
+
+1. the terminal currently (or last-known) logged into it — today's resolution, unchanged;
+   if that terminal exists, **no switch happens**, so single-account installs behave
+   exactly as before;
+2. else a slave terminal whose on-disk account list (`known_accounts`:
+   `bases/<server>/trades/<login>`) names it, preferring the one that held it most
+   recently. Portable installs (no MetaQuotes data folder) resolve only by rule 1.
+
+New hard constraint in the binner, same shape as firm anti-affinity: **two accounts that
+resolve to the same terminal never share a bin** — one install trades one account at a
+time. Mostly implied by firm anti-affinity already; enforced in its own right so a
+same-firm-two-installs or cross-firm-one-install setup cannot produce an unsatisfiable
+bin. The proposal diff names the conflict when it binds.
+
+### Why switching under a role is safe *here* (and only here)
+
+`account_switch.py`'s standing rule — "only an unassigned terminal is switched" — exists
+because copies are filed by terminal, and switching under live copies would leave records
+of tickets that are not on the new account. The rotation path is the one place the hazard
+is structurally absent:
+
+- the switch happens only at the **flat boundary**: the outgoing bin's books are flat and
+  closed copies are already deleted from the `copies` table, so no live row can
+  mis-attribute;
+- resting accounts decline new trades, so nothing new lands between the flat check and
+  the switch (the same monotonicity dormancy trusts, §11).
+
+What does persist across a switch is display-only: `history.steps` is keyed by
+`terminal_id`, so one install's timeline would interleave two accounts' trades. Fix in
+the same change: stamp each step with the account key (`login@server`) at write time,
+and let the History page filter by it. Losing nothing: the file is display-only by
+charter.
+
+### Mechanics — a third step in the two-phase wake
+
+Activation (§11 Waking) grows a switch step between spawn and anchor. For each incoming
+member whose resolved terminal holds a different account:
+
+1. `sync()` stops that terminal's worker if one runs (it may be awake as the *outgoing*
+   bin's member — same install, different account);
+2. the login process runs (`log_in`: starts the terminal if needed, saved-password login,
+   read-back verification); on success `last_login`/`last_server` update, so
+   `_account_of` and dormancy immediately see the terminal as the new member's;
+3. `sync()` wants the worker again; the fresh snapshot confirms the account and the
+   member is **anchored on first sight** — the late-anchor seam already built.
+
+Manual activation and auto handover share the path (the click's own gates, as ever).
+The wake grace (`WAKE_GRACE_S`) covers spawn + login + reconnect per member.
+
+### Failure: activate and flag (user decision 2026-12-20)
+
+A login that fails or misses the grace deadline does **not** hold the wheel: the bin
+flips live without that account — exactly today's "not connected by the wake deadline"
+degradation — and the Rotation page flags it loudly with the login flow's own words
+(usually "is its password saved in the terminal? Log in once from MT5 with 'Save
+password' ticked"). The retry is a person's: fix the password / reachability, then Wake
+→ login (the §11 awake-hold flow); the late-anchor seam picks the account up the moment
+it connects, so a mid-period rescue still joins the breaker's aggregate honestly.
+Holding the whole rotation was considered and rejected: it protects one account's
+inactivity clock by stalling every other member's.
+
+### What it touches, and what it cannot
+
+- **Dormancy**: unchanged in principle — a terminal is dormant by the account it holds.
+  After the switch it holds the live member, so it is awake; the resting accounts it
+  also hosts have no process *by construction* (one install, one account at a time).
+- **Idle-history peeks** (§ idle clocks): a peek reads the account currently logged in.
+  The other accounts saved on the install cannot be peeked without switching — out of
+  scope; their last-fill stamps persist from their own live periods, which the rotation
+  itself keeps fresh while it turns. The §8 backstop covers a stopped wheel as ever.
+- **Guards / prop facts / anchors / bins**: all keyed by account key already — they
+  follow the account through the switch with no change.
+- **Ownership**: the install is owned by the profile (ownership model, 2026-11-26);
+  switching between accounts saved on it changes no claim. The one-account-one-terminal
+  rule is preserved: rule 1 wins resolution, so an account with a live terminal
+  elsewhere is never pulled onto a second install.
+- **cTrader**: out of scope — cTrader slaves authenticate per account token, not per
+  terminal install; nothing to switch.
+- **No knob**: switching happens only when an incoming member resolves to a terminal
+  holding a different account. Installs with one account each never hit the path.
+
+### Build sketch
+
+- `account_switch.py`: carve the "unassigned only" guard so the engine's rotation path
+  may switch an assigned slave at its flat moment (API-level rule stays for the UI).
+- `engine.py`: account→terminal resolution (`known_accounts` fallback); the switch step
+  in `_finish_wake` / `_auto_handover` between spawn and anchor; flag plumbing for the
+  failed-login advisory.
+- `binner.py`: shared-terminal anti-affinity as a hard constraint + proposal-diff wording.
+- `history.py`: account column on `steps`, stamped at write; History page filter.
+- `bins.py` / `desktop/api.py` / Rotation page: per-member switch state while waking
+  ("logging into 52981…"), the activate-and-flag advisory card.
+- Tests: resolution order incl. portable installs and conflicts, switch-at-wake happy
+  path, login failure → live-without + flag, history stamping, dormancy after switch.
