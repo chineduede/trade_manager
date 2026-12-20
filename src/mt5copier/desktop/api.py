@@ -1980,7 +1980,21 @@ class DesktopApi:
         return next((p.after for p in kind.params if p.name == "limit"), "")
 
     @staticmethod
+    def _lots_rule(rule_type: str) -> bool:
+        """Whether the rule's used and limit are lots, never money: the asset-class ceiling."""
+        kind = REGISTRY.get(rule_type)
+        return kind is not None and kind.lots_cap
+
+    @staticmethod
     def _limit_text(s: RuleStatus, currency: str) -> str:
+        if DesktopApi._lots_rule(s.type):
+            # Its amounts are lots. Measured against the account (the "total" scope), the
+            # tightest class's ceiling is the limit; per trade, the table itself is shown.
+            if s.limit is not None:
+                return f"{s.limit:g} lots"
+            if s.level is Level.OK and s.enabled:
+                return s.detail or "not known yet"
+            return "not known yet" if s.enabled else ""
         if s.limit is not None:
             words = DesktopApi._count_words(s.type)
             if words is not None:
@@ -2009,14 +2023,21 @@ class DesktopApi:
             return {"kind": "off"}
         if s.fraction is not None and s.used is not None:
             word = "in use" if s.type == "total_margin" else "used"
-            amount = f"{s.used:g}" if DesktopApi._count_words(s.type) is not None else money(s.used)
+            if DesktopApi._count_words(s.type) is not None:
+                amount = f"{s.used:g}"
+            elif DesktopApi._lots_rule(s.type):
+                amount = f"{s.used:g} lots"
+            else:
+                amount = money(s.used)
             return {
                 "kind": "bar",
                 "fraction": s.fraction,
                 "holdsBack": s.holds_back,
                 "moneyLine": f"{amount} {word}",
             }
-        if s.type == "margin_per_trade":
+        if s.type == "margin_per_trade" or (DesktopApi._lots_rule(s.type) and s.level is Level.OK):
+            # The lots rule's table already heads the LIMIT column; its check happens at
+            # dispatch, so the USED column says so rather than repeat the table.
             return {"kind": "text", "text": "checked as each trade is sent", "tone": "muted"}
         if s.level is Level.UNKNOWN:
             return {"kind": "text", "text": s.detail or "unknown", "tone": "yellow"}
