@@ -161,6 +161,29 @@ def test_money_rules_still_read_as_money() -> None:
     assert DesktopApi._used_cell(loss)["moneyLine"] == "300.00 used"
 
 
+def test_lots_rule_reads_as_lots_not_money() -> None:
+    total = _status("class_lots", used=0.5, limit=2.9)
+    assert DesktopApi._limit_text(total, "USD") == "2.9 lots"
+    assert DesktopApi._used_cell(total)["moneyLine"] == "0.5 lots used"
+
+
+def test_lots_rule_per_trade_scope_shows_its_table_as_the_limit() -> None:
+    each = RuleStatus(
+        rule_id="r1",
+        type="class_lots",
+        title="",
+        sentence="",
+        level=Level.OK,
+        detail="forex ≤ 2 · indices ≤ 1 lots a trade",
+    )
+    assert DesktopApi._limit_text(each, "USD") == "forex ≤ 2 · indices ≤ 1 lots a trade"
+    assert DesktopApi._used_cell(each) == {
+        "kind": "text",
+        "text": "checked as each trade is sent",
+        "tone": "muted",
+    }
+
+
 def test_rows_carry_what_the_page_shows() -> None:
     p = Position(
         ticket=3,

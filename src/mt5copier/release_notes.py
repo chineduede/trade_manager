@@ -18,6 +18,17 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.12",
+        "2026-12-20",
+        (
+            "The Max lots by asset class rule now reads in lots everywhere on"
+            " the Guards page, never in money. Counted per trade, the limit"
+            " column shows the ceilings themselves (forex ≤ 2 · indices ≤ 1"
+            " lots a trade); counted across the account's open lots, it shows"
+            " the tightest class's ceiling and the bar counts lots used.",
+        ),
+    ),
+    (
         "0.2.11",
         "2026-12-20",
         (
