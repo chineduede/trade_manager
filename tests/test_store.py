@@ -160,7 +160,7 @@ def test_an_orphan_is_one_of_ours_that_we_have_no_record_of() -> None:
     store = MappingStore()
     store.record(position_copy(slave_ticket=77))
     live = [(77, "EURUSD", 0.5, MAGIC), (78, "GBPUSD", 1.0, MAGIC)]
-    orphans = find_orphans(store, TID_A, live, MAGIC)
+    orphans = find_orphans(store, TID_A, live, {MAGIC})
     assert [o.slave_ticket for o in orphans] == [78]
 
 
@@ -168,7 +168,7 @@ def test_the_users_own_trades_are_not_orphans() -> None:
     """Anything without our magic is their trading and none of our business."""
     store = MappingStore()
     live = [(500, "EURUSD", 1.0, 0), (501, "GBPUSD", 1.0, 999)]
-    assert find_orphans(store, TID_A, live, MAGIC) == []
+    assert find_orphans(store, TID_A, live, {MAGIC}) == []
 
 
 def test_a_missing_copy_is_one_whose_slave_position_is_gone() -> None:

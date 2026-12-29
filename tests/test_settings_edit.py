@@ -72,6 +72,7 @@ NOT_EDITABLE = {
     "hidden",  # park/unhide on the Terminals page: hiding strands copies, so it has its own ask
     "ctrader_account_id",  # which cTrader account it is: set by the login, an identity
     "ctrader_live",  # what the login says the account is
+    "retired_magics",  # kept by apply_edits when the magic changes, never typed
 }
 
 

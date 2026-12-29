@@ -18,6 +18,23 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.12",
+        "2026-12-29",
+        (
+            "Direct trading has a risk scale on the ticket: Risk × each slave's"
+            " own. 0.5 sizes every connected slave at half its normal risk —"
+            " an account set to $500 a trade risks $250, one set to 1% risks"
+            " 0.5% — whichever way each one is set. The sizing lines show the"
+            " scaled lots, the trade carries a “risk ×0.5” chip in the book, and"
+            " the box goes back to normal risk after every trade.",
+            "Each terminal can now set its own magic number (MT5) and order"
+            " comment, on its page under Orders. The comment can carry {ticket}"
+            " for the master's ticket; blank keeps the copier's own. Changing"
+            " the magic never strands open copies: the old one is still"
+            " recognised as the copier's.",
+        ),
+    ),
+    (
         "0.2.11",
         "2026-12-20",
         (

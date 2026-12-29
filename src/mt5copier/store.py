@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -557,17 +557,18 @@ def find_orphans(
     store: MappingStore,
     terminal_id: str,
     slave_positions: Iterable[tuple[int, str, float, int]],
-    copier_magic: int,
+    copier_magics: Collection[int],
 ) -> list[Orphan]:
     """Positions on this slave that we appear to have opened but do not have recorded.
 
     ``slave_positions`` is ``(ticket, symbol, volume, magic)`` for each open position on the
-    slave. Only those carrying our magic are candidates: anything else is the user's own
-    trading and none of our business.
+    slave. Only those carrying one of our magics are candidates -- the copier's own, or any
+    the terminal has been set to stamp -- anything else is the user's own trading and none of
+    our business.
     """
     out: list[Orphan] = []
     for ticket, symbol, volume, magic in slave_positions:
-        if magic != copier_magic:
+        if magic not in copier_magics:
             continue
         if store.by_slave_ticket(terminal_id, ticket) is not None:
             continue
