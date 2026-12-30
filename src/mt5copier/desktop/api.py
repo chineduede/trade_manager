@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .. import (
@@ -183,6 +183,7 @@ def _position_row(
     tags: tuple[str, ...] = (),
     partial_at: tuple[float, float] | None = None,
     risk0: float = 0.0,
+    risk_scale: float = 1.0,
 ) -> dict[str, Any]:
     now = None
     if bid is not None and ask is not None:
@@ -210,6 +211,8 @@ def _position_row(
         # What the trade has been through since it opened -- partial, be, sl, tp, tpbe --
         # from the book's own record, rendered as tag chips beside the armed breakeven.
         "tags": list(tags),
+        # What the ticket multiplied every slave's own risk by; 1 for a normal trade.
+        "riskScale": risk_scale,
         # The ticket is intent; this is what still stands behind it on the slaves,
         # from engine.direct_copy_status: per copy, live / closed / unknown.
         "copies": copies,
@@ -237,6 +240,7 @@ def _copy_stats(engine: Engine) -> dict[tuple[str, int], dict[str, Any]]:
             is_master=False,
             copies=copies,
             master_positions=masters,
+            our_magics=tcfg.our_magics,
         )
         if rows is None:
             continue
@@ -252,7 +256,7 @@ def _copy_stats(engine: Engine) -> dict[tuple[str, int], dict[str, Any]]:
     return out
 
 
-def _order_row(o: PendingOrder, now: float) -> dict[str, Any]:
+def _order_row(o: PendingOrder, now: float, risk_scale: float = 1.0) -> dict[str, Any]:
     left = None
     if o.expiration_utc:
         left = max(0, int((o.expiration_utc - now) // 60))
@@ -267,6 +271,7 @@ def _order_row(o: PendingOrder, now: float) -> dict[str, Any]:
         "sl": o.sl,
         "tp": o.tp,
         "expiresMin": left,
+        "riskScale": risk_scale,
     }
 
 
@@ -591,6 +596,7 @@ class DesktopApi:
         partials = engine.direct_partials()
         risks = engine.direct_risks()
         tag_map = engine.direct_tags()
+        scales = engine.direct_risk_scales()
         rows = [
             _position_row(
                 p,
@@ -601,10 +607,11 @@ class DesktopApi:
                 tag_map.get(p.ticket, ()),
                 partials.get(p.ticket),
                 risks.get(p.ticket, 0.0),
+                scales.get(p.ticket, 1.0),
             )
             for p in positions
         ]
-        rows += [_order_row(o, now) for o in engine.direct_orders()]
+        rows += [_order_row(o, now, scales.get(o.ticket, 1.0)) for o in engine.direct_orders()]
 
         health = engine.health()
         # Hidden slaves are never spawned, so the denominator is the cards', not the
@@ -746,23 +753,27 @@ class DesktopApi:
             tp = float(ticket.get("tp") or 0.0)
             entry = float(ticket.get("entry") or 0.0)
             expiry_min = float(ticket.get("expiryMinutes") or 0.0)
+            scale = float(ticket.get("riskScale") or 1.0)
         except (KeyError, TypeError, ValueError):
             return _no("the ticket did not read; check its numbers")
         direction = PositionType.BUY if side == "buy" else PositionType.SELL
         if kind == "market":
-            why = self._engine.place_direct_market(symbol, direction, _NOMINAL_LOTS, sl, tp)
+            why = self._engine.place_direct_market(
+                symbol, direction, _NOMINAL_LOTS, sl, tp, risk_scale=scale
+            )
         else:
             order_type = _ORDER_TYPES.get((side, kind))
             if order_type is None:
                 return _no(f"unknown order kind {kind!r}")
             expiration = int(time.time() + expiry_min * 60) if expiry_min > 0 else 0
             why = self._engine.place_direct_pending(
-                symbol, order_type, _NOMINAL_LOTS, entry, sl, tp, expiration
+                symbol, order_type, _NOMINAL_LOTS, entry, sl, tp, expiration, risk_scale=scale
             )
         if why is not None:
             return _no(why)
         what = "Opened" if kind == "market" else "Resting"
-        return _ok(f"{what} {symbol}; copies follow on the next tick.")
+        at = "" if scale == 1.0 else f" at {scale:g}x each slave's risk"
+        return _ok(f"{what} {symbol}{at}; copies follow on the next tick.")
 
     def symbol_search(self, query: str) -> dict[str, Any]:
         """Symbols matching what is typed, from the feed broker's own catalog (pushed once
@@ -4211,6 +4222,7 @@ class DesktopApi:
                     copies=copies,
                     master_positions=master_positions,
                     orphan_tickets=(o.slave_ticket for o in engine.orphans(tid)),
+                    our_magics=tcfg.our_magics,
                 )
             by_ticket = {
                 c.slave_ticket: c
@@ -4246,7 +4258,13 @@ class DesktopApi:
                 out["orders"] = {
                     "unreadable": False,
                     "rows": [
-                        _ov_order_row(o, resting.get(o.ticket), is_slave=is_slave, now=now)
+                        _ov_order_row(
+                            o,
+                            resting.get(o.ticket),
+                            is_slave=is_slave,
+                            now=now,
+                            ours=tcfg.our_magics,
+                        )
                         for o in ordered
                     ],
                     "anyStopLimit": any(o.type.is_stop_limit for o in ordered),
@@ -4738,7 +4756,12 @@ def _ov_position_row(
 
 
 def _ov_order_row(
-    o: PendingOrder, copy: OpenCopy | None, *, is_slave: bool, now: float
+    o: PendingOrder,
+    copy: OpenCopy | None,
+    *,
+    is_slave: bool,
+    now: float,
+    ours: Collection[int] = frozenset({COPIER_MAGIC}),
 ) -> dict[str, Any]:
     """One resting order. Its age rather than its time: the broker's clock offset cancels
     out of a difference, near enough for minutes."""
@@ -4747,7 +4770,7 @@ def _ov_order_row(
     if is_slave:
         if copy is not None:
             link = {"text": f"#{copy.master_ticket}", "tone": ""}
-        elif o.magic == COPIER_MAGIC:
+        elif o.magic in ours:
             link = {"text": "ours, untracked", "tone": "yellow"}
         else:
             link = {"text": "not the copier's", "tone": "muted"}

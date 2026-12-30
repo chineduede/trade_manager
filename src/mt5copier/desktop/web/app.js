@@ -423,6 +423,8 @@ function nudgeLastBar(bid) {
 }
 
 // --- the ticket's arithmetic ---------------------------------------------------------------
+var MAX_RISK_SCALE = 3; // virtual.MAX_RISK_SCALE: the book refuses past it either way
+
 function compute() {
   var q = S.live && S.live.quote;
   var isPending = S.type !== 'market';
@@ -458,6 +460,11 @@ function compute() {
   var tpOk = entryOk && isFinite(tp) && (side === 'buy' ? tp > entry : tp < entry);
   var ok = entryOk && tpOk && isFinite(rr) && rr > 0;
 
+  // The ticket's risk scale: blank is 1, each slave's normal risk.
+  var riskText = $('f-riskx').value.trim();
+  var riskScale = riskText === '' ? 1 : num(riskText);
+  var riskOk = isFinite(riskScale) && riskScale > 0 && riskScale <= MAX_RISK_SCALE;
+
   var halted = S.live && !S.live.copying;
   var problem = '';
   if (!S.live) problem = 'Starting…';
@@ -474,10 +481,13 @@ function compute() {
   else if (!isFinite(rr) || rr <= 0) problem = 'Enter a risk : reward or a take profit.';
   else if (!tpOk) problem = side === 'buy' ? 'Take profit must be above the entry for a buy.'
     : 'Take profit must be below the entry for a sell.';
+  else if (!riskOk) problem = 'The risk scale must be above 0 and at most ' + MAX_RISK_SCALE
+    + ' — 0.5 is half of every slave’s risk, blank is normal.';
 
   return {
     isPending: isPending, side: side, entry: entry, entryOk: entryOk,
-    dist: dist, rr: rr, tp: tp, ok: ok, problem: problem, halted: !!halted, stopIn: stopIn
+    dist: dist, rr: rr, tp: tp, ok: ok, problem: problem, halted: !!halted, stopIn: stopIn,
+    riskScale: riskOk ? riskScale : 1
   };
 }
 
@@ -533,7 +543,8 @@ function renderTicket() {
       : 'No enabled slaves — nothing will be copied.';
   } else if (t.ok && sizing.length) {
     block.hidden = false;
-    $('sizing-sub').textContent = 'each from its own risk per trade';
+    $('sizing-sub').textContent = t.riskScale === 1 ? 'each from its own risk per trade'
+      : 'each at ×' + t.riskScale + ' of its own risk per trade';
     rowsEl.textContent = '';
     sizing.forEach(function (s) {
       var row = document.createElement('div');
@@ -543,17 +554,19 @@ function renderTicket() {
       name.textContent = s.name;
       var lots = document.createElement('span');
       var vpu = m ? m.valuePerUnit : 0;
+      var said = t.riskScale === 1 ? s.risk : '×' + t.riskScale + ' of ' + s.risk;
       if (s.budget === null || !t.dist) {
         lots.className = 'lots unknown';
-        lots.textContent = s.risk + ' · balance unknown';
+        lots.textContent = said + ' · balance unknown';
       } else if (!(vpu > 0)) {
         // Without the feed's tick value, budget / distance is off by the contract size —
         // the 1,249,718-lots bug. Better no number than that one.
         lots.className = 'lots unknown';
-        lots.textContent = s.risk + ' · sized at the terminal';
+        lots.textContent = said + ' · sized at the terminal';
       } else {
         lots.className = 'lots';
-        lots.textContent = '≈' + Math.max(0.01, s.budget / (t.dist * vpu)).toFixed(2) + ' lots';
+        lots.textContent = '≈' + Math.max(0.01, s.budget * t.riskScale / (t.dist * vpu)).toFixed(2)
+          + ' lots';
       }
       row.appendChild(name);
       row.appendChild(lots);
@@ -1444,6 +1457,13 @@ function renderBook() {
         + r.partialPct + '% closes and every copy mirrors the same fraction.';
       tags.appendChild(ptag);
     }
+    if (r.riskScale && r.riskScale !== 1) {
+      var rtag = document.createElement('span');
+      rtag.className = 'tag-chip';
+      rtag.textContent = 'risk ×' + r.riskScale;
+      rtag.dataset.tip = 'Placed at ×' + r.riskScale + ' of every slave’s own risk per trade.';
+      tags.appendChild(rtag);
+    }
     var TAG_CHIPS = {
       partial: { label: 'partial', tip: 'A slice was closed early; every copy mirrored the same fraction.' },
       be: { label: 'BE', tip: 'The stop sits at or past the entry: the trade can no longer lose.' },
@@ -1744,10 +1764,12 @@ function placeOrder() {
     entry: t.isPending ? num($('f-entry').value) : 0,
     sl: num($('f-stop').value),
     tp: t.tp,
-    expiryMinutes: t.isPending ? (parseExpiry($('f-expiry').value) || 0) : 0
+    expiryMinutes: t.isPending ? (parseExpiry($('f-expiry').value) || 0) : 0,
+    riskScale: t.riskScale
   }).then(function (r) {
     S.placing = false;
     if (r.ok) {
+      $('f-riskx').value = ''; // the scale is for one trade: the next starts at normal risk
       memoForget(placedSym); // the plan was executed; it must not reappear on a switch back
       S.placedUntil = Date.now() + 1500;
       setTimeout(renderTicket, 1600);
@@ -6133,8 +6155,9 @@ var D = {
 
 var TD_INPUTS = ['risk_percent', 'risk_cash', 'commission_per_lot_round_turn',
   'slippage_buffer_points', 'max_lot', 'max_deviation_points', 'no_stop_lot_multiple',
-  'rr_override', 'breakeven_trigger_r', 'breakeven_book_percent', 'symbol_prefix',
-  'symbol_suffix', 'symbol_map', 'symbol_whitelist', 'symbol_blacklist'];
+  'rr_override', 'breakeven_trigger_r', 'breakeven_book_percent', 'order_magic',
+  'order_comment', 'symbol_prefix', 'symbol_suffix', 'symbol_map', 'symbol_whitelist',
+  'symbol_blacklist'];
 var TD_TICKS = ['master_manages', 'copy_pending', 'pending_fallback', 'tp_net_rr'];
 var TD_SLIDERS = ['risk_percent', 'breakeven_trigger_r', 'breakeven_book_percent'];
 var TD_ERRS = TD_INPUTS.concat(TD_TICKS,
@@ -6746,6 +6769,8 @@ function tdShowParts() {
     var be = segValue('td-f-breakeven_mode') === 'r';
     $('td-trigger-field').hidden = !be;
     $('td-book-field').hidden = !be;
+    // cTrader marks orders with a label, not a magic: nothing for the box to set.
+    $('td-magic-field').hidden = !!(live.card && live.card.isCtrader);
     // Both gates open — the master set to manage and this slave letting it — grey the
     // slave's own breakeven and say why, the TUI form's own behaviour.
     var managed = !!live.masterSays && $('td-f-master_manages').checked;
@@ -7554,6 +7579,11 @@ function wire() {
   $('f-rr').addEventListener('input', function () { onLevelTyped('rr'); });
   $('f-tp').addEventListener('input', function () { onLevelTyped('tp'); });
   $('f-expiry').addEventListener('input', function () { S.notice = ''; renderTicket(); });
+  $('f-riskx').addEventListener('input', function () { renderTicket(); });
+  wireDropdown('dd-riskx', function (value) {
+    $('f-riskx').value = value === '1' ? '' : value;
+    renderTicket();
+  });
 
   wireDropdown('dd-rr', function (value) {
     $('f-rr').value = value;
@@ -7633,6 +7663,7 @@ function wire() {
     ['f-stop', 'f-rr', 'f-tp', 'f-entry'].forEach(function (id) { $(id).value = ''; });
     if (defaultRr) $('f-rr').value = defaultRr; // reset keeps the remembered rr
     $('f-expiry').value = '';
+    $('f-riskx').value = '';
     S.type = 'market';
     S.lastTouched = 'rr';
     memoForget(S.symbol); // reset is also "forget this symbol's plan"

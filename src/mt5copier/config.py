@@ -41,6 +41,16 @@ from .discovery import DiscoveredTerminal, is_instance_id
 from .json_store import quarantine, write_json
 from .logging_setup import get_logger
 from .paths import config_path, mt5_terminal_root
+from .protocol import COPIER_MAGIC
+
+MAX_MAGIC = 2**63 - 1
+"""The largest magic an override may be: MT5's field is 64-bit."""
+
+MAX_COMMENT = 31
+"""What MT5 keeps of an order's comment."""
+
+DEFAULT_COMMENT = "c{ticket}"
+"""The copier's own comment: short, because MT5 truncates, and only a hint for a human."""
 
 log = get_logger(__name__)
 
@@ -350,6 +360,53 @@ class TerminalConfig(BaseModel):
     """
     symbol_whitelist: list[str] = Field(default_factory=list)
     symbol_blacklist: list[str] = Field(default_factory=list)
+
+    # --- order identity ----------------------------------------------------------------------
+    order_magic: int | None = Field(default=None, ge=1, le=MAX_MAGIC)
+    """The magic number stamped on this terminal's orders, in place of the copier's own
+    ``COPIER_MAGIC``. MT5 only -- cTrader marks orders with a label and has no magic. None
+    stamps the copier's own. Ownership never rests on it (the copy table is the authority),
+    so changing it is safe for open copies: the magic it replaces is kept in
+    :attr:`retired_magics` and still read as ours. Pick one no other EA on this account
+    uses, or that EA's trades are flagged as untracked copies."""
+
+    order_comment: str = Field(default="", max_length=MAX_COMMENT)
+    """The comment template for this terminal's orders; ``{ticket}`` becomes the master's
+    ticket. Blank sends the copier's own, ``c{ticket}``. MT5 keeps 31 characters of a
+    comment, so whatever expands past that is cut there. Cosmetic: nothing reads it back."""
+
+    retired_magics: list[int] = Field(default_factory=list)
+    """Magics this terminal stamped before :attr:`order_magic` last changed, still recognised
+    as ours so the copies they mark are never mistaken for someone else's trades. Kept by the
+    settings editor, never typed."""
+
+    @field_validator("order_comment")
+    @classmethod
+    def _check_comment(cls, value: str) -> str:
+        """Plain printable text, and ``{ticket}`` the only placeholder -- a stray brace would
+        be sent as written, which reads as a template that did not work."""
+        if any(not (" " <= ch <= "~") for ch in value):
+            raise ValueError("plain letters, digits and punctuation only")
+        if "{" in value.replace("{ticket}", "") or "}" in value.replace("{ticket}", ""):
+            raise ValueError("{ticket} is the only placeholder")
+        return value
+
+    @property
+    def magic(self) -> int:
+        """The magic this terminal's orders carry."""
+        return self.order_magic or COPIER_MAGIC
+
+    @property
+    def our_magics(self) -> frozenset[int]:
+        """Every magic that marks a position on this terminal as the copier's: the one it
+        stamps now, the ones it stamped before, and the copier's own (a cTrader terminal
+        reports every labelled copy with it)."""
+        return frozenset((COPIER_MAGIC, self.magic, *self.retired_magics))
+
+    def comment_for(self, master_ticket: int) -> str:
+        """The comment on a copy of ``master_ticket``, cut to what MT5 keeps."""
+        template = self.order_comment.strip() or DEFAULT_COMMENT
+        return template.replace("{ticket}", str(master_ticket))[:MAX_COMMENT]
 
     @field_validator("symbol_map", mode="before")
     @classmethod

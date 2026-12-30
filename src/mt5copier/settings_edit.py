@@ -65,8 +65,14 @@ class Kind(StrEnum):
     CHOICE = "choice"
     FLAG = "flag"
 
+    OPTIONAL_INT = "optional_int"
+    """A whole number that may be left blank, meaning "not set" -- ``order_magic``."""
+
     TEXT = "text"
     """One line of text with no spaces in it, and blank is a real answer -- a symbol prefix."""
+
+    LINE = "line"
+    """One line of free text, spaces allowed, blank a real answer -- an order comment."""
 
     SYMBOLS = "symbols"
     """Symbol names separated by commas, spaces or new lines."""
@@ -268,6 +274,28 @@ SECTIONS: tuple[Section, ...] = (
         ),
     ),
     Section(
+        "Orders",
+        (
+            EditableField(
+                "order_magic",
+                "Magic number",
+                Kind.OPTIONAL_INT,
+                "The magic number on this terminal's orders, in place of the copier's own. "
+                "MT5 only. Copies already open keep being recognised by the old one. Pick "
+                "one no other EA on this account uses. Blank uses the copier's own.",
+                placeholder="copier's own",
+            ),
+            EditableField(
+                "order_comment",
+                "Order comment",
+                Kind.LINE,
+                "The comment on this terminal's orders; {ticket} becomes the master's ticket. "
+                "Cut at 31 characters. Blank sends c{ticket}.",
+                placeholder="c{ticket}",
+            ),
+        ),
+    ),
+    Section(
         "Symbols",
         (
             EditableField(
@@ -353,6 +381,10 @@ def initial_text(cfg: TerminalConfig, spec: EditableField) -> str | bool:
         return str(value.value)
     if spec.kind is Kind.OPTIONAL_FLOAT:
         return "" if value is None else _number(value)
+    if spec.kind is Kind.OPTIONAL_INT:
+        return "" if value is None else str(value)
+    if spec.kind is Kind.LINE:
+        return str(value)
     if spec.kind is Kind.INT:
         return str(value)
     if spec.kind is Kind.TEXT:
@@ -475,6 +507,8 @@ def _parse(spec: EditableField, raw: str | bool) -> object:
     if not isinstance(raw, str):
         raise _EntryError("expected text")
     text = raw.strip()
+    if spec.kind is Kind.LINE:
+        return text
     if spec.kind is Kind.CHOICE:
         return text
     if spec.kind is Kind.TEXT:
@@ -486,10 +520,10 @@ def _parse(spec: EditableField, raw: str | bool) -> object:
     if spec.kind is Kind.SYMBOL_MAP:
         return _parse_symbol_map(text)
     if text == "":
-        if spec.kind is Kind.OPTIONAL_FLOAT:
+        if spec.kind in (Kind.OPTIONAL_FLOAT, Kind.OPTIONAL_INT):
             return None
         raise _EntryError("required")
-    if spec.kind is Kind.INT:
+    if spec.kind in (Kind.INT, Kind.OPTIONAL_INT):
         try:
             return int(text)
         except ValueError:
@@ -543,6 +577,11 @@ def apply_edits(current: TerminalConfig, raw: Mapping[str, str | bool]) -> EditO
 
     if errors or new is None:
         return EditOutcome(config=None, errors=errors, changes=())
+
+    if new.magic != current.magic and current.magic not in new.our_magics:
+        # The magic open copies were stamped with stays ours, so a change never turns
+        # them into someone else's trades.
+        new = new.model_copy(update={"retired_magics": [*new.retired_magics, current.magic]})
 
     changes = tuple(
         Change(name, getattr(current, name), getattr(new, name))

@@ -9,7 +9,7 @@ Display only, end to end: nothing here feeds back into what is copied.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from .config import BreakevenMode, TerminalConfig
@@ -118,12 +118,14 @@ def position_rows(
     held_by: Mapping[int, int] | None = None,
     slave_count: int = 0,
     orphan_tickets: Iterable[int] = (),
+    our_magics: Collection[int] = (COPIER_MAGIC,),
 ) -> list[PositionRow] | None:
     """The positions table, or None when the positions could not be read.
 
     On a **slave**, ``copies`` are what the store believes this slave holds, and each copy is
     named after the master position it follows. On the **master**, ``held_by`` counts, per
-    master ticket, how many slaves hold a copy, out of ``slave_count``.
+    master ticket, how many slaves hold a copy, out of ``slave_count``. ``our_magics`` are
+    the magics that mark a position as the copier's on this terminal.
     """
     if snap.open_positions is None:
         return None
@@ -160,7 +162,7 @@ def position_rows(
                     )
             elif p.ticket in orphans:
                 link, tier = "ORPHAN: ours, untracked", "critical"
-            elif p.magic == COPIER_MAGIC:
+            elif p.magic in our_magics:
                 link, tier = "ours, not yet matched", "warning"
             else:
                 link, tier = "manual / not ours", "muted"

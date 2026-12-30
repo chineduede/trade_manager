@@ -140,6 +140,22 @@
 
           <div class="hairline"></div>
 
+          <div class="field">
+            <label for="f-riskx" class="flabel">Risk × each slave's own</label>
+            <div class="rr-row">
+              <input id="f-riskx" inputmode="decimal" autocomplete="off" placeholder="1">
+              <div class="dd" id="dd-riskx">
+                <button type="button" class="dd-btn" aria-haspopup="listbox" aria-expanded="false">scale…<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"></path></svg></button>
+                <div class="dd-menu" role="listbox" hidden>
+                  <button type="button" role="option" data-value="0.25">× 0.25</button>
+                  <button type="button" role="option" data-value="0.5">× 0.5</button>
+                  <button type="button" role="option" data-value="1">× 1 (normal)</button>
+                </div>
+              </div>
+            </div>
+            <span class="field-note muted" id="riskx-note">0.5 = half of every slave's risk — $500 → $250, 1% → 0.5%. Back to 1 after each trade.</span>
+          </div>
+
           <div id="sizing-block" aria-live="polite" hidden>
             <div class="sizing-head">
               <span>Slave sizing</span>
@@ -967,6 +983,25 @@
             <span class="field-note red cfg-err" id="td-err-breakeven_book_percent"></span>
           </div>
           <span class="field-note muted">Past entry by the commission each fill was charged, doubled for the way out, plus the slippage points. The commission under Sizing is only a backup here, for a fill that shows none.</span>
+        </section>
+
+        <section aria-label="Orders" class="panel cfg-card">
+          <div class="panel-head"><h2>Orders</h2></div>
+          <div class="two-col">
+            <div class="field" id="td-magic-field">
+              <label for="td-f-order_magic" class="flabel">Magic number</label>
+              <input id="td-f-order_magic" class="mono" data-name="order_magic" inputmode="numeric" autocomplete="off" placeholder="copier's own (260919)">
+              <span class="field-note muted">MT5 only · pick one no other EA on this account uses</span>
+              <span class="field-note red cfg-err" id="td-err-order_magic"></span>
+            </div>
+            <div class="field">
+              <label for="td-f-order_comment" class="flabel">Order comment</label>
+              <input id="td-f-order_comment" class="mono" data-name="order_comment" autocomplete="off" spellcheck="false" placeholder="c{ticket}">
+              <span class="field-note muted">{ticket} becomes the master's ticket · cut at 31 characters</span>
+              <span class="field-note red cfg-err" id="td-err-order_comment"></span>
+            </div>
+          </div>
+          <span class="field-note muted">On orders sent from now on. Copies already open keep being recognised as the copier's after a magic change.</span>
         </section>
 
         <section aria-label="Symbols" class="panel cfg-card">

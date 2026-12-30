@@ -71,6 +71,7 @@ class VirtualBook:
         self._be_at: dict[int, float] = {}
         self._partial_at: dict[int, tuple[float, float]] = {}
         self._risk0: dict[int, float] = {}
+        self._risk_scale: dict[int, float] = {}
         self._tags: dict[int, set[str]] = {}
         self._next_ticket = 1
         self._load()
@@ -134,6 +135,19 @@ class VirtualBook:
         sign = 1.0 if p.type is PositionType.BUY else -1.0
         return p.price_open + sign * r * dist
 
+    def risk_scale(self, ticket: int) -> float:
+        """The ticket's risk scale: what each slave's own risk budget is multiplied by when
+        it sizes a copy of this trade -- 0.5 risks half of every slave's normal amount, cash
+        or percent alike. Set on the ticket, kept by the order and the position it fills
+        into; 1.0 for anything placed without one."""
+        return self._risk_scale.get(ticket, 1.0)
+
+    def risk_scales(self) -> dict[int, float]:
+        """Every ticket placed at a risk scale other than 1.0, by ticket."""
+        return {
+            t: v for t, v in self._risk_scale.items() if t in self._positions or t in self._orders
+        }
+
     def tags(self) -> dict[int, tuple[str, ...]]:
         """What has been done to each open position since it opened, as sorted tags.
 
@@ -168,10 +182,11 @@ class VirtualBook:
         quote: tuple[float, float] | None,
         *,
         now: float,
+        risk_scale: float = 1.0,
     ) -> str | None:
         """Open a position at the feed's price: a buy at the ask, a sell at the bid."""
         symbol = symbol.strip().upper()
-        problem = _check_symbol(symbol) or _check_lots(lots)
+        problem = _check_symbol(symbol) or _check_lots(lots) or _check_risk_scale(risk_scale)
         if problem is not None:
             return problem
         if quote is None:
@@ -196,6 +211,7 @@ class VirtualBook:
         )
         # The trade's R, fixed at the open: later stop moves never redefine it.
         self._risk0[ticket] = abs(fill - sl)
+        self._keep_scale(ticket, risk_scale)
         self._save()
         log.info(
             "direct: opened #%s %s %s %g lots at %g (sl %g, tp %s)",
@@ -221,10 +237,11 @@ class VirtualBook:
         *,
         expiration_utc: int = 0,
         now: float,
+        risk_scale: float = 1.0,
     ) -> str | None:
         """Rest a limit or stop order, to fill when the feed crosses its price."""
         symbol = symbol.strip().upper()
-        problem = _check_symbol(symbol) or _check_lots(lots)
+        problem = _check_symbol(symbol) or _check_lots(lots) or _check_risk_scale(risk_scale)
         if problem is not None:
             return problem
         if not order_type.is_pending or order_type.is_stop_limit:
@@ -255,6 +272,9 @@ class VirtualBook:
             time_setup=int(now),
             expiration_utc=expiration_utc,
         )
+        # Rides the ticket: the position the order fills into keeps it, so a slave that
+        # copies the fill rather than the order still sizes at the scale asked for.
+        self._keep_scale(ticket, risk_scale)
         self._save()
         log.info(
             "direct: placed #%s %s %s %g lots at %g (sl %g, tp %s%s)",
@@ -608,6 +628,10 @@ class VirtualBook:
 
     # --- persistence ----------------------------------------------------------------------
 
+    def _keep_scale(self, ticket: int, risk_scale: float) -> None:
+        if risk_scale != 1.0:
+            self._risk_scale[ticket] = risk_scale
+
     def _take_ticket(self) -> int:
         ticket = self._next_ticket
         self._next_ticket += 1
@@ -635,6 +659,11 @@ class VirtualBook:
                 for t, v in raw.get("risk0", {}).items()
                 if int(t) in positions and float(v) > 0
             }
+            risk_scale = {
+                int(t): float(v)
+                for t, v in raw.get("risk_scale", {}).items()
+                if (int(t) in positions or int(t) in orders) and float(v) > 0
+            }
             tags = {
                 int(t): {str(w) for w in words}
                 for t, words in raw.get("tags", {}).items()
@@ -652,6 +681,7 @@ class VirtualBook:
         self._be_at = be_at
         self._partial_at = partial_at
         self._risk0 = risk0
+        self._risk_scale = risk_scale
         self._tags = tags
         highest = max([0, *positions, *orders])
         self._next_ticket = max(next_ticket, highest + 1)
@@ -664,6 +694,13 @@ class VirtualBook:
             "breakeven_at": {str(t): self._be_at[t] for t in sorted(self._be_at)},
             "partial_at": {str(t): list(self._partial_at[t]) for t in sorted(self._partial_at)},
             "risk0": {str(t): self._risk0[t] for t in sorted(self._risk0)},
+            # Pruned here rather than at every way a ticket leaves the book: a scale only
+            # outlives its trade by being saved, so this is the one place to drop it.
+            "risk_scale": {
+                str(t): self._risk_scale[t]
+                for t in sorted(self._risk_scale)
+                if t in self._positions or t in self._orders
+            },
             "tags": {str(t): sorted(self._tags[t]) for t in sorted(self._tags) if self._tags[t]},
         }
         write_json(self._path, payload)
@@ -690,6 +727,17 @@ def _check_slice(volume: float, percent: float) -> str | None:
             f"closing {percent:g}% would leave {left:g} lots, under {MIN_LOT:g}; "
             "close the position instead"
         )
+    return None
+
+
+MAX_RISK_SCALE = 3.0
+"""The most a ticket may multiply every slave's risk by. Above one is allowed -- a trade
+worth more than usual -- but bounded, so a typo cannot turn 1% into 50%."""
+
+
+def _check_risk_scale(scale: float) -> str | None:
+    if not (0 < scale <= MAX_RISK_SCALE):
+        return f"the risk scale must be above 0 and at most {MAX_RISK_SCALE:g}"
     return None
 
 

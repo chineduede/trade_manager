@@ -40,8 +40,8 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol
@@ -446,7 +446,15 @@ class GuardGate:
     over_risk: bool = False
     """Refuse a new trade sized from its stop: the slave's risk budget, the same for every such
     trade, is over what a guard allows. A trade sized as a multiple of the master's lots has no
-    known risk, so this cannot apply to it."""
+    known risk, so this cannot apply to it. Superseded by :attr:`risk_room` where that is
+    known."""
+    risk_room: float | None = None
+    """A decline cap's room, as a multiple of the slave's own budget: ``cap / budget``. A
+    trade sized from its stop at a risk scale above it is refused, one at or below it goes --
+    so a direct ticket at x0.5 still reaches a slave whose full budget is over the cap but
+    whose half is not. None when no decline cap applies or the budget is unknown."""
+    risk_scales: Mapping[int, float] = field(default_factory=dict)
+    """The direct ticket's risk scale by master ticket; a ticket absent is 1.0."""
     news: frozenset[str] = frozenset()
     """Refuse a new trade in a symbol that trades one of these currencies -- news is on for
     them. ``"*"`` refuses every new trade. A symbol whose currencies cannot be read from its
@@ -462,8 +470,15 @@ def news_hits(news: frozenset[str], symbol: str) -> bool:
     return currencies is None or bool(currencies & news)
 
 
+def _over_risk(gate: GuardGate, ticket: int) -> bool:
+    if gate.risk_room is None:
+        return gate.over_risk
+    scale = gate.risk_scales.get(ticket, 1.0)
+    return scale > gate.risk_room * (1 + 1e-9)
+
+
 def _guard_reason(
-    gate: GuardGate | None, slave_sl: float, sizing: _SizingChoice, symbol: str
+    gate: GuardGate | None, slave_sl: float, sizing: _SizingChoice, symbol: str, ticket: int = 0
 ) -> SkipReason | None:
     if gate is None:
         return None
@@ -473,7 +488,7 @@ def _guard_reason(
         return SkipReason.GUARD_NEWS
     if gate.needs_stop and slave_sl == 0.0:
         return SkipReason.GUARD_NEEDS_STOP
-    if gate.over_risk and sizing.basis is SizingBasis.RISK_FROM_STOP:
+    if sizing.basis is SizingBasis.RISK_FROM_STOP and _over_risk(gate, ticket):
         return SkipReason.GUARD_RISK
     return None
 
@@ -658,7 +673,7 @@ def reconcile_slave(
             reason = (
                 _paused_reason(cfg)
                 or _resting_reason(resting)
-                or _guard_reason(gate, slave_sl, sizing, p.symbol)
+                or _guard_reason(gate, slave_sl, sizing, p.symbol, ticket)
                 or _filter_reason(p.symbol, cfg)
                 or sizing.skip_reason
             )
@@ -893,7 +908,7 @@ def reconcile_slave_orders(
                 _paused_reason(cfg)
                 or _resting_reason(resting)
                 or (None if cfg.copy_pending else SkipReason.PENDING_DISABLED)
-                or _guard_reason(gate, slave_sl, sizing, o.symbol)
+                or _guard_reason(gate, slave_sl, sizing, o.symbol, ticket)
                 or _filter_reason(o.symbol, cfg)
                 # Rejected whether or not this slave inverts: a stop-limit carries an entry
                 # *and* a trigger, and mirroring only one of them is worse than not mirroring.

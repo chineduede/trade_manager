@@ -78,7 +78,6 @@ from .paths import (
 )
 from .protocol import (
     ACCOUNT_TRADE_MODE_DEMO,
-    COPIER_MAGIC,
     DISPATCHABLE_KINDS,
     ActionKind,
     Command,
@@ -1541,13 +1540,20 @@ class Engine:
             return out
 
     def place_direct_market(
-        self, symbol: str, direction: PositionType, lots: float, sl: float, tp: float = 0.0
+        self,
+        symbol: str,
+        direction: PositionType,
+        lots: float,
+        sl: float,
+        tp: float = 0.0,
+        risk_scale: float = 1.0,
     ) -> str | None:
         """Open a direct trade at the feed's price. None means done; otherwise why not.
 
         The book validates -- the stop is required, on the losing side -- and the next tick
         copies the position to every enabled slave through the ordinary diff, each slave's
-        guards gating it exactly as they gate a real master's trade.
+        guards gating it exactly as they gate a real master's trade. ``risk_scale``
+        multiplies every slave's own risk budget for this trade alone.
         """
         with self._lock:
             book = self._virtual
@@ -1563,6 +1569,7 @@ class Engine:
                 tp,
                 quotes.get(symbol),
                 now=time.time(),
+                risk_scale=risk_scale,
             )
 
     def place_direct_pending(
@@ -1574,6 +1581,7 @@ class Engine:
         sl: float,
         tp: float = 0.0,
         expiration_utc: int = 0,
+        risk_scale: float = 1.0,
     ) -> str | None:
         """Rest a direct limit or stop order. None means done; otherwise why not."""
         with self._lock:
@@ -1592,6 +1600,7 @@ class Engine:
                 quotes.get(symbol),
                 expiration_utc=expiration_utc,
                 now=time.time(),
+                risk_scale=risk_scale,
             )
 
     def modify_direct(self, ticket: int, sl: float, tp: float) -> str | None:
@@ -1870,6 +1879,13 @@ class Engine:
                 if dist:
                     out[p.ticket] = dist
             return out
+
+    def direct_risk_scales(self) -> dict[int, float]:
+        """Each direct trade placed at a risk scale other than 1.0, by ticket -- for the
+        table's chip; empty outside trading mode."""
+        with self._lock:
+            book = self._virtual
+            return book.risk_scales() if book is not None else {}
 
     def direct_tags(self) -> dict[int, tuple[str, ...]]:
         """What each open direct position has been through -- partials, breakeven, moved
@@ -3203,7 +3219,7 @@ class Engine:
             commission_per_lot=master.commission_per_lot_round_turn,
             slippage_points=master.slippage_buffer_points,
             deviation_points=master.max_deviation_points,
-            magic=COPIER_MAGIC,
+            magic=master.magic,
             comment="breakeven",
             allow_live=master.allow_live_trading,
             **kw,  # type: ignore[arg-type]
@@ -3457,6 +3473,11 @@ class Engine:
             )
             self._day.settle(action, Outcome.NOT_SENT, "its risk budget cannot be sized")
             return
+        if self._virtual is not None and action.kind in (ActionKind.OPEN, ActionKind.PLACE):
+            # The ticket's risk scale, relative to each slave's own budget: half of a $500
+            # account's is $250, half of a 1% one's is 0.5%. Before the guards' cap, so the
+            # cap rules on what this trade really risks.
+            risk *= self._virtual.risk_scale(action.master_ticket)
         verdict = self._verdicts.get(cfg.terminal_id, NO_VERDICT)
         risk, risk_note = self._capped_risk(action, cfg, risk, verdict)
         notes = tuple(n for n in (risk_note, self._stop_note(action, cfg, verdict), pending) if n)
@@ -3539,10 +3560,11 @@ class Engine:
             # config at all, so a mapping not copied here has no effect on what is placed --
             # only on what the log calls it.
             symbol_map=tuple(sorted(cfg.symbol_map.items())),
-            magic=COPIER_MAGIC,
-            # Short on purpose: MT5 truncates comments, and the mapping table is the authority
-            # on ownership. This is a hint for a human reading the terminal.
-            comment=f"c{action.master_ticket}",
+            # The terminal's own identity, or the copier's: the mapping table is the
+            # authority on ownership, so the comment is only a hint for a human and the
+            # magic only tells our forgotten positions from someone else's.
+            magic=cfg.magic,
+            comment=cfg.comment_for(action.master_ticket),
             allow_live=cfg.allow_live_trading,
             constraints=constraints,
             tp_net_rr=tp_net_rr,
@@ -3592,9 +3614,10 @@ class Engine:
         """The risk budget to size a new trade from, after its guards' risk cap, and what the
         cap did to it, if anything.
 
-        A cap set to decline never gets here: the slave's budget is the same for every trade
-        sized from its stop, so the gate refused the trade already, where a dry run shows it
-        too. Set to shrink, the budget comes down to the cap, which sizes the trade to fit; set
+        A cap set to decline should never get here over the cap: the gate judges each trade at
+        its own risk (the slave's budget times the ticket's risk scale) and refused it already,
+        where a dry run shows it too. Should one slip past -- a scale read a tick apart from
+        the gate's -- it is fitted to the cap rather than sent over it. Set to shrink, the budget comes down to the cap, which sizes the trade to fit; set
         to warn, it is said and the trade goes as sized.
         """
         cap = verdict.max_risk
@@ -3603,7 +3626,7 @@ class Engine:
         if risk <= cap.amount:
             return risk, None
         name = self._cfg.display_name(cfg.terminal_id)
-        if cap.mode == "shrink":
+        if cap.mode in ("shrink", "decline"):
             note = GuardNote(
                 cap.rule,
                 "shrunk",
@@ -3935,11 +3958,20 @@ class Engine:
         cfg = self._cfg.terminals[terminal_id]
         risk = self._risk_amount(cfg, snap) if snap is not None else None
         cap = verdict.max_risk
-        over = cap is not None and cap.mode == "decline" and risk is not None and risk > cap.amount
+        over = False
+        room: float | None = None
+        if cap is not None and cap.mode == "decline" and risk is not None:
+            over = risk > cap.amount
+            # The cap as a multiple of the budget, so each trade is judged at its own risk: a
+            # direct ticket's scale can bring a too-big budget under the cap, or push one over.
+            room = cap.amount / risk if risk > 0 else None
+        book = self._virtual
         return GuardGate(
             hold=bool(verdict.held_back),
             needs_stop=verdict.stop_required is not None,
             over_risk=over,
+            risk_room=room,
+            risk_scales=book.risk_scales() if book is not None else {},
             news=verdict.news,
         )
 
@@ -4061,10 +4093,10 @@ class Engine:
         # A resting order of ours is an orphan on the same grounds as a position: it has not
         # moved money yet, but it will the moment it fills, and nothing would be tracking it.
         orphans = find_orphans(
-            store, tid, [(p.ticket, p.symbol, p.volume, p.magic) for p in positions], COPIER_MAGIC
+            store, tid, [(p.ticket, p.symbol, p.volume, p.magic) for p in positions], cfg.our_magics
         )
         orphans += find_orphans(
-            store, tid, [(o.ticket, o.symbol, o.volume, o.magic) for o in orders], COPIER_MAGIC
+            store, tid, [(o.ticket, o.symbol, o.volume, o.magic) for o in orders], cfg.our_magics
         )
         self._orphans[tid] = orphans
         self._orphan_ack.setdefault(tid, set())

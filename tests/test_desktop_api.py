@@ -24,12 +24,14 @@ class _Engine:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.answer: str | None = None
 
-    def place_direct_market(self, *a: Any) -> str | None:
+    def place_direct_market(self, *a: Any, risk_scale: float = 1.0) -> str | None:
         self.calls.append(("market", a))
+        self.risk_scale = risk_scale
         return self.answer
 
-    def place_direct_pending(self, *a: Any) -> str | None:
+    def place_direct_pending(self, *a: Any, risk_scale: float = 1.0) -> str | None:
         self.calls.append(("pending", a))
+        self.risk_scale = risk_scale
         return self.answer
 
     def close_direct(self, *a: Any) -> str | None:
