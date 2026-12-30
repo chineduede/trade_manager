@@ -3614,9 +3614,10 @@ class Engine:
         """The risk budget to size a new trade from, after its guards' risk cap, and what the
         cap did to it, if anything.
 
-        A cap set to decline never gets here: the slave's budget is the same for every trade
-        sized from its stop, so the gate refused the trade already, where a dry run shows it
-        too. Set to shrink, the budget comes down to the cap, which sizes the trade to fit; set
+        A cap set to decline should never get here over the cap: the gate judges each trade at
+        its own risk (the slave's budget times the ticket's risk scale) and refused it already,
+        where a dry run shows it too. Should one slip past -- a scale read a tick apart from
+        the gate's -- it is fitted to the cap rather than sent over it. Set to shrink, the budget comes down to the cap, which sizes the trade to fit; set
         to warn, it is said and the trade goes as sized.
         """
         cap = verdict.max_risk
@@ -3625,7 +3626,7 @@ class Engine:
         if risk <= cap.amount:
             return risk, None
         name = self._cfg.display_name(cfg.terminal_id)
-        if cap.mode == "shrink":
+        if cap.mode in ("shrink", "decline"):
             note = GuardNote(
                 cap.rule,
                 "shrunk",
@@ -3957,11 +3958,20 @@ class Engine:
         cfg = self._cfg.terminals[terminal_id]
         risk = self._risk_amount(cfg, snap) if snap is not None else None
         cap = verdict.max_risk
-        over = cap is not None and cap.mode == "decline" and risk is not None and risk > cap.amount
+        over = False
+        room: float | None = None
+        if cap is not None and cap.mode == "decline" and risk is not None:
+            over = risk > cap.amount
+            # The cap as a multiple of the budget, so each trade is judged at its own risk: a
+            # direct ticket's scale can bring a too-big budget under the cap, or push one over.
+            room = cap.amount / risk if risk > 0 else None
+        book = self._virtual
         return GuardGate(
             hold=bool(verdict.held_back),
             needs_stop=verdict.stop_required is not None,
             over_risk=over,
+            risk_room=room,
+            risk_scales=book.risk_scales() if book is not None else {},
             news=verdict.news,
         )
 

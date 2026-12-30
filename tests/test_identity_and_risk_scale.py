@@ -16,9 +16,11 @@ from pathlib import Path
 import pytest
 from fake_workers import FakeWorker
 from pydantic import ValidationError
+from test_reconcile import pos, slave
 
 from mt5copier.config import AppConfig, AppMode, Role, SizingMode, TerminalConfig
 from mt5copier.engine import Engine
+from mt5copier.guards.book import Cap, Verdict
 from mt5copier.protocol import (
     COPIER_MAGIC,
     ActionKind,
@@ -29,6 +31,7 @@ from mt5copier.protocol import (
     Snapshot,
     WorkerState,
 )
+from mt5copier.reconcile import GuardGate, SkipReason, reconcile_slave
 from mt5copier.settings_edit import apply_edits
 from mt5copier.shared_db import SharedDb
 from mt5copier.store import MappingStore, find_orphans
@@ -281,3 +284,58 @@ def test_each_slave_stamps_its_own_identity(live: Engine) -> None:
     (plain,) = _opens(live, CASH)
     assert (own.magic, own.comment) == (4242, "desk 1")
     assert (plain.magic, plain.comment) == (COPIER_MAGIC, "c1")
+
+
+# --- risk scale against a guard's decline cap ---------------------------------------------------
+
+
+def _skip(gate: GuardGate, ticket: int = 7) -> SkipReason | None:
+    (action,) = reconcile_slave([pos(ticket=ticket)], [], slave(), gate=gate)
+    return action.skip_reason
+
+
+def test_the_cap_is_judged_at_each_trades_own_scale() -> None:
+    """A $500 budget under a $300 decline cap: room 0.6. A ticket at x0.5 fits, x1 and x0.75
+    do not, and the unscaled flag no longer decides once the room is known."""
+    gate = GuardGate(over_risk=True, risk_room=0.6, risk_scales={7: 0.5, 8: 0.75})
+    assert _skip(gate, 7) is None
+    assert _skip(gate, 8) is SkipReason.GUARD_RISK
+    assert _skip(gate, 9) is SkipReason.GUARD_RISK, "unscaled is x1"
+
+
+def test_a_scale_above_one_can_push_a_fitting_budget_over() -> None:
+    gate = GuardGate(over_risk=False, risk_room=1.5, risk_scales={7: 2.0})
+    assert _skip(gate, 7) is SkipReason.GUARD_RISK
+    assert _skip(gate, 8) is None
+
+
+def test_without_a_room_the_slave_wide_flag_still_rules() -> None:
+    assert _skip(GuardGate(over_risk=True)) is SkipReason.GUARD_RISK
+    assert _skip(GuardGate(over_risk=False)) is None
+
+
+def _decline_at(engine: Engine, tid: str, amount: float) -> None:
+    engine._verdicts[tid] = Verdict(max_risk=Cap(amount, "decline", "Risk cap"))
+
+
+def test_a_scaled_ticket_reaches_a_slave_whose_full_budget_breaks_the_cap(live: Engine) -> None:
+    _decline_at(live, CASH, 300.0)
+    live.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 1.09500, risk_scale=0.5)
+    live.virtual_tick()
+    (cash,) = _opens(live, CASH)
+    assert cash.risk_amount == pytest.approx(250.0)
+
+
+def test_an_unscaled_ticket_is_still_declined_by_the_cap(live: Engine) -> None:
+    _decline_at(live, CASH, 300.0)
+    live.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 1.09500)
+    live.virtual_tick()
+    assert _opens(live, CASH) == []
+    assert len(_opens(live, SLAVE)) == 1, "the 1% slave's $100 is under no cap"
+
+
+def test_a_scale_that_still_breaks_the_cap_is_declined(live: Engine) -> None:
+    _decline_at(live, CASH, 300.0)
+    live.place_direct_market("EURUSD", PositionType.BUY, 1.0, 1.08000, 1.09500, risk_scale=0.75)
+    live.virtual_tick()
+    assert _opens(live, CASH) == []

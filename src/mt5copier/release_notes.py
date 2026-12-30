@@ -26,7 +26,10 @@ NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             " an account set to $500 a trade risks $250, one set to 1% risks"
             " 0.5% — whichever way each one is set. The sizing lines show the"
             " scaled lots, the trade carries a “risk ×0.5” chip in the book, and"
-            " the box goes back to normal risk after every trade.",
+            " the box goes back to normal risk after every trade. A guard's risk"
+            " cap set to decline judges each trade at its scaled risk: a slave"
+            " whose full risk is over the cap still takes a ticket scaled down"
+            " to fit it.",
             "Each terminal can now set its own magic number (MT5) and order"
             " comment, on its page under Orders. The comment can carry {ticket}"
             " for the master's ticket; blank keeps the copier's own. Changing"
