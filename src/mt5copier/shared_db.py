@@ -85,6 +85,10 @@ rotation's own switch restores it, and only for an account whose consent was typ
 _IMPORTED = "json_imported"
 """The ``meta`` store name whose presence says the one-time JSON import has run."""
 
+_FALLBACK_OFF = "pending_fallback_off"
+"""The ``meta`` store name whose presence says every banked account policy has had its pending
+fallback turned off, once (2026-12-31, when the fallback became opt-in)."""
+
 _TABLES = frozenset(
     {
         "account_names",
@@ -242,6 +246,10 @@ def get() -> SharedDb:
                 _import_json(db)
             except sqlite3.Error:
                 log.exception("could not import the shared JSON stores into shared.db")
+            try:
+                _turn_fallback_off(db)
+            except sqlite3.Error:
+                log.exception("could not turn the pending fallback off in shared.db")
             _db = db
         return _db
 
@@ -296,3 +304,24 @@ def _import_json(db: SharedDb) -> None:
             db.put("prop_containers", key, value)
     if len(stores) > 1:
         log.info("shared stores imported into %s from their JSON files", db.path)
+
+
+def _turn_fallback_off(db: SharedDb) -> None:
+    """Turn the pending fallback off in every account's remembered settings, once.
+
+    The counterpart of the config's version-3 migration (:func:`mt5copier.config._migrate`):
+    the bank is what a terminal is restored from and what every window's poll folds in, so
+    left alone it would hand the old ``True`` straight back. Bumping ``POLICIES`` makes
+    windows already running adopt the change like any other save. An account ticked back on
+    afterwards is banked as the person set it; the marker keeps this from running again.
+    """
+    if db.stamp(_FALLBACK_OFF):
+        return
+    with db.change(_FALLBACK_OFF, POLICIES):
+        changed = 0
+        for key, policy in db.load("account_policies").items():
+            if isinstance(policy, dict) and policy.get("pending_fallback") is not False:
+                db.put("account_policies", key, {**policy, "pending_fallback": False})
+                changed += 1
+    if changed:
+        log.info("pending fallback turned off for %d remembered account(s)", changed)

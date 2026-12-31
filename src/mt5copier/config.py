@@ -54,7 +54,9 @@ DEFAULT_COMMENT = "c{ticket}"
 
 log = get_logger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+"""3 (2026-12-31): the pending fallback became opt-in, and every terminal saved before then was
+turned off with it -- see :func:`_migrate`."""
 
 _REMOVED_TERMINAL_FIELDS = (
     "default_sl_points",
@@ -879,9 +881,16 @@ def _migrate(raw: dict[str, object]) -> dict[str, object]:
     terminals = raw.get("terminals")
     if not isinstance(terminals, dict):
         return raw
+    was = raw.get("version")
+    before_v3 = not isinstance(was, int) or was < 3
     for entry in terminals.values():
         if not isinstance(entry, dict):
             continue
+        # The pending fallback went from on by default to opt-in (2026-12-31), and the user
+        # asked for every existing terminal to be turned off with it, not only new ones. Once:
+        # a terminal ticked back on after this is saved at version 3 and stays on.
+        if before_v3 and entry.get("pending_fallback") is not False:
+            entry["pending_fallback"] = False
         # ``custom_name`` was a per-terminal name, briefly saved by a development build before
         # names moved to the account (see :func:`account_key`). Keep any that were set by filing
         # them under the account the terminal was last logged into, then drop the field.
@@ -1122,6 +1131,7 @@ def load(path: Path | None = None) -> AppConfig:
         return cfg
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
+        upgraded = raw.get("version") != SCHEMA_VERSION if isinstance(raw, dict) else False
         cfg = AppConfig.model_validate(_migrate(raw))
         demoted = _demote_master_in_trading(cfg)
         if demoted:
@@ -1132,11 +1142,11 @@ def load(path: Path | None = None) -> AppConfig:
         swept = _demote_orphaned_slaves(cfg)
         if swept:
             log.warning("slave(s) with no master found on load; unassigned: %s", swept)
-        if demoted or swept:
+        if demoted or swept or upgraded:
             try:
                 save(cfg, target)
             except OSError:
-                log.exception("could not persist the role cleanup; will retry on next save")
+                log.exception("could not persist the load-time cleanup; will retry on next save")
         shared_data.apply(cfg)
         return cfg
     except Exception as exc:

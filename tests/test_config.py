@@ -921,3 +921,37 @@ def test_live_consent_banks_and_withdraws() -> None:
     assert not live_consent(key), "a deliberate no stays no"
     bank_live_consent(None)  # an account the terminal cannot name: a no-op, never a crash
     assert not live_consent(None)
+
+
+def test_version_3_turns_the_pending_fallback_off_on_every_saved_terminal(tmp_path: Path) -> None:
+    """The fallback became opt-in (2026-12-31) and the user asked for existing terminals to be
+    turned off too -- once, and persisted, so a terminal ticked back on afterwards stays on."""
+    path = tmp_path / "config.json"
+    master_tid, on_tid, unset_tid = "A" * 32, "B" * 32, "C" * 32
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "terminals": {
+                    master_tid: {"terminal_id": master_tid, "label": "M", "role": "master"},
+                    on_tid: {
+                        "terminal_id": on_tid,
+                        "label": "On",
+                        "role": "slave",
+                        "pending_fallback": True,
+                    },
+                    unset_tid: {"terminal_id": unset_tid, "label": "Unset", "role": "slave"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = load(path)
+    assert not cfg.terminals[on_tid].pending_fallback
+    assert not cfg.terminals[unset_tid].pending_fallback
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == SCHEMA_VERSION
+
+    cfg.terminals[on_tid].pending_fallback = True
+    save(cfg, path)
+    assert load(path).terminals[on_tid].pending_fallback
