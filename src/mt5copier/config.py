@@ -288,7 +288,7 @@ class TerminalConfig(BaseModel):
     copy_pending: bool = False
     """Mirror pending orders (limit/stop) as well as open positions. Stage 4; unused so far."""
 
-    pending_fallback: bool = True
+    pending_fallback: bool = False
     """Rescue a pending copy whose price the broker refuses, instead of dropping the trade.
 
     Two retries, in order: once as the other resting type at the master's price (a limit as a
@@ -296,8 +296,8 @@ class TerminalConfig(BaseModel):
     on, and a feed that has already crossed the master's price is the routine refusal), then
     once at market. A copy that went to market is an open position from the start; it is
     closed if the master cancels the order, and managed normally once the master's order
-    fills. On by default, because the alternative is the trade silently not copying; turn it
-    off on a slave that must only ever rest exactly what the master rests."""
+    fills. Off by default: a flipped or market copy is no longer the order the master rests,
+    so each slave opts in; off, a pending whose price is refused is simply not copied."""
 
     tp_net_rr: bool = True
     """Direct trading only: land this slave's target past the ticket's by (rr + 1) of its own
