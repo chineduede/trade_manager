@@ -878,9 +878,17 @@ def place_cmd(**kw: object) -> OrderCommand:
         "order_type": OrderType.BUY_LIMIT,
         "entry": 1.07000,
         "sl": 1.06500,
+        "pending_fallback": True,
     }
     base.update(kw)
     return cmd(**base)
+
+
+def test_the_fallback_is_off_unless_the_slave_opts_in() -> None:
+    from mt5copier.config import TerminalConfig
+
+    assert TerminalConfig.model_fields["pending_fallback"].default is False
+    assert OrderCommand.__dataclass_fields__["pending_fallback"].default is False
 
 
 def test_a_limit_refused_over_its_price_is_retried_as_a_stop_at_the_same_price() -> None:

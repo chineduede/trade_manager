@@ -315,3 +315,24 @@ def test_refresh_if_due_rereads_under_the_lock(monkeypatch: pytest.MonkeyPatch) 
     assert auth.refresh_if_due() is False  # fresh now: the re-read says not due
     assert calls == ["r1"]
     assert auth.load().refresh_token == "r2"
+
+
+def test_the_pending_fallback_is_turned_off_in_every_banked_account_once() -> None:
+    db = shared_db.get()
+    with db.change(shared_db.POLICIES):
+        db.put("account_policies", "1@A", {"pending_fallback": True, "risk_percent": 1.0})
+        db.put("account_policies", "2@B", {"risk_percent": 2.0})
+    with db.change():
+        db._db.execute("DELETE FROM meta WHERE store=?", (shared_db._FALLBACK_OFF,))
+    before = db.stamp(shared_db.POLICIES)
+
+    shared_db._turn_fallback_off(db)
+    assert db.fetch("account_policies", "1@A") == {"pending_fallback": False, "risk_percent": 1.0}
+    assert db.fetch("account_policies", "2@B") == {"pending_fallback": False, "risk_percent": 2.0}
+    assert db.stamp(shared_db.POLICIES) > before, "running windows must fold the change in"
+
+    # Once: an account ticked back on afterwards is the person's own choice.
+    with db.change(shared_db.POLICIES):
+        db.put("account_policies", "1@A", {"pending_fallback": True, "risk_percent": 1.0})
+    shared_db._turn_fallback_off(db)
+    assert db.fetch("account_policies", "1@A")["pending_fallback"] is True

@@ -18,6 +18,17 @@ from .paths import version_seen_path
 
 NOTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "0.2.13",
+        "2026-12-31",
+        (
+            "A pending order whose price a slave's broker refuses is no longer"
+            " rescued unless you ask for it: the retry as the other resting"
+            " type, then at market, is now off — for new terminals and, once,"
+            " for every terminal and account you already have. Tick it on a"
+            " terminal's page under Following to opt back in; it stays on.",
+        ),
+    ),
+    (
         "0.2.12",
         "2026-12-29",
         (

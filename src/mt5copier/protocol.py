@@ -528,7 +528,7 @@ class OrderCommand:
     max_lot: float | None = None
     deviation_points: int = 20
 
-    pending_fallback: bool = True
+    pending_fallback: bool = False
     """PLACE only: when the broker refuses the pending's price, retry it once as the other
     resting type (a limit as a stop, a stop as a limit) at the same price, and if that is
     refused over its price too, execute at market. The slave's ``pending_fallback`` setting."""
